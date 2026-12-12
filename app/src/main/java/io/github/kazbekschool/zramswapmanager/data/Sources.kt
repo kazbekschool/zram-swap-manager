@@ -1,7 +1,8 @@
 package io.github.kazbekschool.zramswapmanager.data
 
 import android.content.res.AssetManager
-import com.topjohnwu.superuser.Shell
+import java.io.File
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -9,7 +10,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface SourceResult {
     data class Ok(val status: EngineStatus, val warnings: List<String>, val durationMs: Long) : SourceResult
-    data object NoRoot : SourceResult
+    data class NoRoot(val details: String) : SourceResult
     data class EngineMissing(val path: String) : SourceResult
     data class EngineFailed(val path: String, val code: Int, val stderr: String) : SourceResult
     data class Timeout(val path: String, val timeoutMs: Long) : SourceResult
@@ -45,6 +46,46 @@ class DemoSource(private val assets: AssetManager) : StatusSource {
     }
 }
 
+/** Selects an absolute su path instead of relying on the app process PATH. */
+object RootShell {
+    private val candidates = listOf(
+        "/product/bin/su",
+        "/debug_ramdisk/su",
+        "/system/bin/su",
+        "/system/xbin/su",
+        "/sbin/su",
+        "/vendor/bin/su",
+    )
+
+    @Volatile
+    private var selected: String? = null
+
+    @Synchronized
+    fun configure(): String {
+        selected?.let { return it }
+        val path = candidates.firstOrNull { File(it).canExecute() } ?: "su"
+        selected = path
+        return path
+    }
+
+    data class Result(val code: Int, val out: String, val err: String)
+
+    /** Runs exactly `/absolute/path/to/su -c <command>` and captures both streams. */
+    fun exec(command: String, timeoutMs: Long): Result? {
+        val path = selected ?: configure()
+        val process = ProcessBuilder(path, "-c", command).start()
+        if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+            process.destroyForcibly()
+            return null
+        }
+        val out = process.inputStream.bufferedReader().use { it.readText() }
+        val err = process.errorStream.bufferedReader().use { it.readText() }
+        return Result(process.exitValue(), out, err)
+    }
+
+    fun candidateDescription(): String = candidates.joinToString(", ")
+}
+
 /**
  * Единственный канал связи с корнем: одна команда `sh <path> status`.
  * Таймауты — по spec (5 с). Висящий su-процесс переживёт timeout до своего
@@ -57,34 +98,56 @@ class RootEngineSource(
 ) : StatusSource {
 
     override suspend fun status(): SourceResult = withContext(dispatcher) {
+        val suPath = try {
+            RootShell.configure()
+        } catch (e: Exception) {
+            return@withContext SourceResult.IoFailed(
+                "Не удалось запустить root shell. Проверены: ${RootShell.candidateDescription()}. " +
+                    (e.message ?: e::class.simpleName.orEmpty()),
+            )
+        }
         val uid = try {
-            withTimeoutOrNull(timeoutMs) { Shell.cmd("id -u").exec() }
+            withTimeoutOrNull(timeoutMs) {
+                RootShell.exec("id -u; id; command -v su", timeoutMs)
+            }
         } catch (e: Exception) {
             null
         }
-        if (uid == null) return@withContext SourceResult.IoFailed("Root-оболочка недоступна (timeout или Magisk отказал)")
-        if (uid.code != 0 || uid.out.firstOrNull()?.trim() != "0") return@withContext SourceResult.NoRoot
+        if (uid == null) {
+            return@withContext SourceResult.IoFailed(
+                "Root-оболочка недоступна через $suPath (timeout, ошибка запуска или Magisk отказал)",
+            )
+        }
+        if (uid.code != 0 || uid.out.lineSequence().none { it.trim() == "0" }) {
+            return@withContext SourceResult.NoRoot(
+                "su path: $suPath\nexit code: ${uid.code}\nstdout:\n${uid.out}\nstderr:\n${uid.err}",
+            )
+        }
 
         val path = enginePath()
         val exists = try {
-            withTimeoutOrNull(timeoutMs) { Shell.cmd("[ -f '$path' ] && echo yes || echo no").exec() }
+            withTimeoutOrNull(timeoutMs) {
+                RootShell.exec("[ -f '$path' ] && echo yes || echo no", timeoutMs)
+            }
         } catch (e: Exception) {
             null
         } ?: return@withContext SourceResult.Timeout(path, timeoutMs)
-        if (exists.out.firstOrNull()?.trim() != "yes") return@withContext SourceResult.EngineMissing(path)
+        if (exists.out.trim() != "yes") return@withContext SourceResult.EngineMissing(path)
 
         val t0 = System.currentTimeMillis()
         val exec = try {
-            withTimeoutOrNull(timeoutMs) { Shell.cmd("sh '$path' status").exec() }
+            withTimeoutOrNull(timeoutMs) {
+                RootShell.exec("sh '$path' status", timeoutMs)
+            }
         } catch (e: Exception) {
             null
         } ?: return@withContext SourceResult.Timeout(path, timeoutMs)
         val dur = System.currentTimeMillis() - t0
 
         if (exec.code != 0) {
-            return@withContext SourceResult.EngineFailed(path, exec.code, exec.err.joinToString(" | ").take(300))
+            return@withContext SourceResult.EngineFailed(path, exec.code, exec.err.take(300))
         }
-        val text = exec.out.joinToString("\n")
+        val text = exec.out
         Parser.parse(text).fold(
             onSuccess = { SourceResult.Ok(it, it.warnings, dur) },
             onFailure = { SourceResult.BadOutput(text.take(400), it.message ?: "ошибка разбора") },
