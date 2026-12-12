@@ -15,7 +15,7 @@ class ParserTest {
     @Test
     fun parsesFullSample() {
         val s = Parser.parse(sample()).getOrThrow()
-        assertEquals(1, s.schema)
+        assertEquals(2, s.schema)
         assertEquals("zswapmgr", s.engine?.name)
         assertEquals(5872720L, s.ram!!.totalKb)
         assertEquals(812345678L, s.zram!!.mmStat!!.origData)
@@ -30,13 +30,14 @@ class ParserTest {
         assertEquals(true, s.kernelFeatures["zram"])
         assertEquals(true, s.capabilities["root"])
         assertEquals(1, s.warnings.size)
+        assertEquals(false, s.preflight?.safeForApply)
         assertNotNull(s.raw["scriptVersion"])
     }
 
     @Test
     fun minimalJsonGetsDefaults() {
-        val s = Parser.parse("""{"schema":1}""").getOrThrow()
-        assertEquals(1, s.schema)
+        val s = Parser.parse("""{"schema":2}""").getOrThrow()
+        assertEquals(2, s.schema)
         assertEquals(null, s.ram)
         assertEquals(null, s.zram)
         assertTrue(s.swaps.isEmpty())
@@ -45,7 +46,7 @@ class ParserTest {
 
     @Test
     fun unknownFieldsIgnored() {
-        val s = Parser.parse("""{"schema":1,"futureThing":{"a":1},"ram":{"totalKb":10,"weird":5}}""").getOrThrow()
+        val s = Parser.parse("""{"schema":2,"futureThing":{"a":1},"ram":{"totalKb":10,"weird":5}}""").getOrThrow()
         assertEquals(10L, s.ram!!.totalKb)
     }
 
@@ -58,6 +59,6 @@ class ParserTest {
     fun garbageRejected() {
         assertTrue(Parser.parse("").isFailure)
         assertTrue(Parser.parse("Not a JSON at all").isFailure)
-        assertTrue(Parser.parse("""{"schema":1,"ram":broken""").isFailure)
+        assertTrue(Parser.parse("""{"schema":2,"ram":broken""").isFailure)
     }
 }

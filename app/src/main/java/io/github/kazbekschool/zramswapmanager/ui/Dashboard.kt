@@ -19,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -102,7 +103,7 @@ fun DashboardScreen() {
             }
             if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             TabRow(selectedTabIndex = tab) {
-                listOf("Обзор", "Детали", "Сырые данные").forEachIndexed { i, title ->
+                listOf("Обзор", "Детали", "Сырые данные", "Настройки").forEachIndexed { i, title ->
                     Tab(selected = tab == i, onClick = { tab = i }, text = { Text(title) })
                 }
             }
@@ -111,12 +112,11 @@ fun DashboardScreen() {
                 when (tab) {
                     0 -> OverviewPane(status, state.mode)
                     1 -> DetailsPane(status)
-                    else -> RawPane(
+                    2 -> RawPane(
                         status = status,
-                        onCopy = {
-                            status?.let { clipboard.setText(AnnotatedString(Parser.pretty(it))) }
-                        },
+                        onCopy = { status?.let { clipboard.setText(AnnotatedString(Parser.pretty(it))) } },
                     )
+                    else -> SettingsPane(state, vm)
                 }
             }
         }
@@ -133,6 +133,28 @@ fun DashboardScreen() {
             },
         )
     }
+}
+
+@Composable
+private fun SettingsPane(state: UiState, vm: DashboardVM) {
+    var path by remember(state.snapshotPath) { mutableStateOf(state.snapshotPath) }
+    SectionCard("Возможности и preflight", listOf(
+        "SELinux enforcing" to Format.bool((state.result as? SourceResult.Ok)?.status?.preflight?.selinux?.enforcing),
+        "Безопасно для apply" to Format.bool((state.result as? SourceResult.Ok)?.status?.preflight?.safeForApply),
+        "Режим" to "только чтение; опасные записи отключены",
+    ))
+    Card(Modifier.fillMaxWidth()) { VColumn(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Снимок JSON / лог", style = MaterialTheme.typography.titleMedium)
+        Text("Разрешены только /data/adb/.../snapshots/*.json или Download/ZramSwapManager/*.json.", style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(path, { path = it }, label = { Text("Путь") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { vm.setSnapshotPath(path); vm.saveSnapshot() }) { Text("Сохранить снимок JSON") }
+            Button(onClick = { vm.runBenchmark() }) { Text("Benchmark (3 s)") }
+        }
+        Text("Benchmark читает только /proc и zram sysfs, максимум 10 секунд; swap не отключается.", style = MaterialTheme.typography.bodySmall)
+        Text("Apply отключён: preflight не подтверждает безопасность активного zram/swap; swapoff/reset не выполняются.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        state.operationMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    } }
 }
 
 @Composable

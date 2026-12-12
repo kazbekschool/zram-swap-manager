@@ -8,6 +8,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+data class EngineCommandResult(val code: Int, val out: String, val err: String, val durationMs: Long)
+
 sealed interface SourceResult {
     data class Ok(val status: EngineStatus, val warnings: List<String>, val durationMs: Long) : SourceResult
     data class NoRoot(val details: String) : SourceResult
@@ -20,6 +22,11 @@ sealed interface SourceResult {
 
 interface StatusSource {
     suspend fun status(): SourceResult
+}
+
+interface EngineOperations {
+    suspend fun snapshot(path: String): EngineCommandResult
+    suspend fun benchmark(seconds: Int = 3): EngineCommandResult
 }
 
 class DemoSource(private val assets: AssetManager) : StatusSource {
@@ -95,7 +102,7 @@ class RootEngineSource(
     private val enginePath: () -> String,
     private val timeoutMs: Long = 5_000,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
-) : StatusSource {
+) : StatusSource, EngineOperations {
 
     override suspend fun status(): SourceResult = withContext(dispatcher) {
         val suPath = try {
@@ -153,4 +160,25 @@ class RootEngineSource(
             onFailure = { SourceResult.BadOutput(text.take(400), it.message ?: "ошибка разбора") },
         )
     }
+    private fun quote(value: String): String = "'" + value.replace("'", "'\"'\"'") + "'"
+
+    private suspend fun command(command: String, timeout: Long): EngineCommandResult = withContext(dispatcher) {
+        val started = System.currentTimeMillis()
+        val r = runCatching { RootShell.exec(command, timeout) }.getOrNull()
+        val elapsed = System.currentTimeMillis() - started
+        r?.let { EngineCommandResult(it.code, it.out, it.err, elapsed) }
+            ?: EngineCommandResult(-1, "", "timeout", elapsed)
+    }
+
+    override suspend fun snapshot(path: String): EngineCommandResult {
+        val valid = path.matches(Regex("^/(data/adb/zram-swap-manager/snapshots|sdcard/Download/ZramSwapManager|storage/emulated/0/Download/ZramSwapManager)/[^/]+\\.json$")) && !path.contains("..")
+        if (!valid) return EngineCommandResult(3, "", "snapshot path rejected", 0)
+        return command("sh ${quote(enginePath())} snapshot ${quote(path)}", timeoutMs)
+    }
+
+    override suspend fun benchmark(seconds: Int): EngineCommandResult {
+        val bounded = seconds.coerceIn(1, 10)
+        return command("sh ${quote(enginePath())} benchmark $bounded", (bounded + 2L) * 1000L)
+    }
+
 }

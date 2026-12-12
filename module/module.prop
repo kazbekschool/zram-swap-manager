@@ -1,6 +1,6 @@
 id=ZramSwapManager
 name=ZRAM Swap Manager
-version=v0.1.0-M4
-versionCode=2
+version=v0.1.0-M5
+versionCode=3
 author=kazbekschool
-description=Read-only zram/swap status engine + Android dashboard for Redmi Note 8 Pro. M4: bundled APK.
+description=ZRAM/swap diagnostics, snapshots and bounded benchmark dashboard. M5 bundles the APK; apply is guarded.

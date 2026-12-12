@@ -4,7 +4,7 @@ import kotlinx.serialization.json.Json
 
 object Parser {
 
-    const val EXPECTED_SCHEMA = 1
+    const val EXPECTED_SCHEMA = 2
 
     private val lenient = Json {
         ignoreUnknownKeys = true
