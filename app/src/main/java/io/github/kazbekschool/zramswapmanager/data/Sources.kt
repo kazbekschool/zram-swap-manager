@@ -65,7 +65,10 @@ object RootShell {
     fun configure(): String {
         selected?.let { return it }
         val path = candidates.firstOrNull { File(it).canExecute() } ?: "su"
-        shell = Shell.Builder.create().setTimeout(5).build(path)
+        // Magisk's su on some Android 14 builds exits silently when launched
+        // without a command from an app process. Start an explicit interactive
+        // shell instead: /product/bin/su -c sh.
+        shell = Shell.Builder.create().setTimeout(5).build(path, "-c", "sh")
         selected = path
         return path
     }
