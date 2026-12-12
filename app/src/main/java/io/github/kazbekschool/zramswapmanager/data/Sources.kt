@@ -1,8 +1,8 @@
 package io.github.kazbekschool.zramswapmanager.data
 
 import android.content.res.AssetManager
-import com.topjohnwu.superuser.Shell
 import java.io.File
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -59,22 +59,29 @@ object RootShell {
 
     @Volatile
     private var selected: String? = null
-    private var shell: Shell? = null
 
     @Synchronized
     fun configure(): String {
         selected?.let { return it }
         val path = candidates.firstOrNull { File(it).canExecute() } ?: "su"
-        // Magisk's su on some Android 14 builds exits silently when launched
-        // without a command from an app process. Start an explicit interactive
-        // shell instead: /product/bin/su -c sh.
-        shell = Shell.Builder.create().setTimeout(5).build(path, "-c", "sh")
         selected = path
         return path
     }
 
-    fun exec(vararg commands: String): Shell.Result =
-        checkNotNull(shell).newJob().add(*commands).exec()
+    data class Result(val code: Int, val out: String, val err: String)
+
+    /** Runs exactly `/absolute/path/to/su -c <command>` and captures both streams. */
+    fun exec(command: String, timeoutMs: Long): Result? {
+        val path = selected ?: configure()
+        val process = ProcessBuilder(path, "-c", command).start()
+        if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+            process.destroyForcibly()
+            return null
+        }
+        val out = process.inputStream.bufferedReader().use { it.readText() }
+        val err = process.errorStream.bufferedReader().use { it.readText() }
+        return Result(process.exitValue(), out, err)
+    }
 
     fun candidateDescription(): String = candidates.joinToString(", ")
 }
@@ -100,7 +107,9 @@ class RootEngineSource(
             )
         }
         val uid = try {
-            withTimeoutOrNull(timeoutMs) { RootShell.exec("id -u", "id", "command -v su") }
+            withTimeoutOrNull(timeoutMs) {
+                RootShell.exec("id -u; id; command -v su", timeoutMs)
+            }
         } catch (e: Exception) {
             null
         }
@@ -109,32 +118,36 @@ class RootEngineSource(
                 "Root-оболочка недоступна через $suPath (timeout, ошибка запуска или Magisk отказал)",
             )
         }
-        if (uid.code != 0 || uid.out.none { it.trim() == "0" }) {
+        if (uid.code != 0 || uid.out.lineSequence().none { it.trim() == "0" }) {
             return@withContext SourceResult.NoRoot(
-                "su path: $suPath\nexit code: ${uid.code}\nstdout:\n${uid.out.joinToString("\n")}\nstderr:\n${uid.err.joinToString("\n")}",
+                "su path: $suPath\nexit code: ${uid.code}\nstdout:\n${uid.out}\nstderr:\n${uid.err}",
             )
         }
 
         val path = enginePath()
         val exists = try {
-            withTimeoutOrNull(timeoutMs) { RootShell.exec("[ -f '$path' ] && echo yes || echo no") }
+            withTimeoutOrNull(timeoutMs) {
+                RootShell.exec("[ -f '$path' ] && echo yes || echo no", timeoutMs)
+            }
         } catch (e: Exception) {
             null
         } ?: return@withContext SourceResult.Timeout(path, timeoutMs)
-        if (exists.out.firstOrNull()?.trim() != "yes") return@withContext SourceResult.EngineMissing(path)
+        if (exists.out.trim() != "yes") return@withContext SourceResult.EngineMissing(path)
 
         val t0 = System.currentTimeMillis()
         val exec = try {
-            withTimeoutOrNull(timeoutMs) { RootShell.exec("sh '$path' status") }
+            withTimeoutOrNull(timeoutMs) {
+                RootShell.exec("sh '$path' status", timeoutMs)
+            }
         } catch (e: Exception) {
             null
         } ?: return@withContext SourceResult.Timeout(path, timeoutMs)
         val dur = System.currentTimeMillis() - t0
 
         if (exec.code != 0) {
-            return@withContext SourceResult.EngineFailed(path, exec.code, exec.err.joinToString(" | ").take(300))
+            return@withContext SourceResult.EngineFailed(path, exec.code, exec.err.take(300))
         }
-        val text = exec.out.joinToString("\n")
+        val text = exec.out
         Parser.parse(text).fold(
             onSuccess = { SourceResult.Ok(it, it.warnings, dur) },
             onFailure = { SourceResult.BadOutput(text.take(400), it.message ?: "ошибка разбора") },
