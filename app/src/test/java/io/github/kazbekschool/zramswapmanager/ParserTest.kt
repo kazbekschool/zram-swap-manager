@@ -1,0 +1,59 @@
+package io.github.kazbekschool.zramswapmanager
+
+import io.github.kazbekschool.zramswapmanager.data.Parser
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ParserTest {
+
+    private fun sample(): String =
+        javaClass.classLoader!!.getResourceAsStream("sample_status.json")!!
+            .bufferedReader().use { it.readText() }
+
+    @Test
+    fun parsesFullSample() {
+        val s = Parser.parse(sample()).getOrThrow()
+        assertEquals(1, s.schema)
+        assertEquals("zswapmgr", s.engine?.name)
+        assertEquals(5872720L, s.ram!!.totalKb)
+        assertEquals(812345678L, s.zram!!.mmStat!!.origData)
+        assertEquals(212345678L, s.zram!!.mmStat!!.compData)
+        assertEquals(1, s.swaps.size)
+        assertEquals("/dev/block/zram0", s.swaps[0].name)
+        assertEquals("100", s.sysctls["vm.swappiness"])
+        assertEquals(true, s.kernelFeatures["zram"])
+        assertEquals(true, s.capabilities["root"])
+        assertEquals(1, s.warnings.size)
+        assertNotNull(s.raw["scriptVersion"])
+    }
+
+    @Test
+    fun minimalJsonGetsDefaults() {
+        val s = Parser.parse("""{"schema":1}""").getOrThrow()
+        assertEquals(1, s.schema)
+        assertEquals(null, s.ram)
+        assertEquals(null, s.zram)
+        assertTrue(s.swaps.isEmpty())
+        assertTrue(s.warnings.isEmpty())
+    }
+
+    @Test
+    fun unknownFieldsIgnored() {
+        val s = Parser.parse("""{"schema":1,"futureThing":{"a":1},"ram":{"totalKb":10,"weird":5}}""").getOrThrow()
+        assertEquals(10L, s.ram!!.totalKb)
+    }
+
+    @Test
+    fun unknownSchemaRejected() {
+        assertTrue(Parser.parse("""{"schema":99}""").isFailure)
+    }
+
+    @Test
+    fun garbageRejected() {
+        assertTrue(Parser.parse("").isFailure)
+        assertTrue(Parser.parse("Not a JSON at all").isFailure)
+        assertTrue(Parser.parse("""{"schema":1,"ram":broken""").isFailure)
+    }
+}

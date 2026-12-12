@@ -1,0 +1,384 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package io.github.kazbekschool.zramswapmanager.ui
+
+import android.app.Application
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column as VColumn
+import androidx.compose.foundation.layout.ColumnScope as VColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.kazbekschool.zramswapmanager.core.Format
+import io.github.kazbekschool.zramswapmanager.data.EngineStatus
+import io.github.kazbekschool.zramswapmanager.data.Parser
+import io.github.kazbekschool.zramswapmanager.data.SourceResult
+
+private val String.orDash: String get() = if (isBlank()) "—" else this
+
+private fun dash(s: String?): String = if (s.isNullOrBlank()) "—" else s
+
+@Composable
+fun DashboardScreen() {
+    val app = LocalContext.current.applicationContext as Application
+    val vm: DashboardVM = viewModel(factory = DashboardVMFactory(app))
+    val state by vm.state.collectAsState()
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var showPathDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (state.result == null) vm.refresh()
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("ZRAM Swap Manager") },
+                actions = {
+                    TextButton(onClick = { vm.toggleMode() }) {
+                        Text(if (state.mode == SourceMode.DEMO) "ДЕМО" else "ROOT")
+                    }
+                    IconButton(onClick = { vm.refresh() }) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Обновить")
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
+        VColumn(
+            Modifier
+                .padding(innerPadding)
+                .fillMaxSize(),
+        ) {
+            state.result?.let { r ->
+                StatusBanner(
+                    result = r,
+                    onEditPath = { showPathDialog = true },
+                    onRetry = { vm.refresh() },
+                )
+            }
+            if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            TabRow(selectedTabIndex = tab) {
+                listOf("Обзор", "Детали", "Сырые данные").forEachIndexed { i, title ->
+                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(title) })
+                }
+            }
+            val status = (state.result as? SourceResult.Ok)?.status
+            ScrollableContent {
+                when (tab) {
+                    0 -> OverviewPane(status, state.mode)
+                    1 -> DetailsPane(status)
+                    else -> RawPane(status)
+                }
+            }
+        }
+    }
+
+    if (showPathDialog) {
+        PathDialog(
+            initial = state.enginePath,
+            onDismiss = { showPathDialog = false },
+            onSave = {
+                vm.setEnginePath(it)
+                showPathDialog = false
+                vm.refresh()
+            },
+        )
+    }
+}
+
+@Composable
+private fun ScrollableContent(content: @Composable VColumnScope.() -> Unit) {
+    val scroll = rememberScrollState()
+    VColumn(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(scroll)
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        content = content,
+    )
+}
+
+@Composable
+private fun StatusBanner(
+    result: SourceResult,
+    onEditPath: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    when (result) {
+        is SourceResult.Ok -> if (result.warnings.isNotEmpty()) {
+            Banner(
+                tone = Tone.Warn,
+                title = "Предупреждения движка (${result.durationMs} мс)",
+                body = result.warnings.joinToString("\n"),
+            )
+        }
+        SourceResult.NoRoot -> Banner(
+            tone = Tone.Error,
+            title = "Нет root-доступа",
+            body = "Magisk не выдал root-шелл. Выдай супепользователя в приложении Magisk и повтори.",
+            actions = { TextButton(onClick = onRetry) { Text("Повторить") } },
+        )
+        is SourceResult.EngineMissing -> Banner(
+            tone = Tone.Error,
+            title = "Движок не найден",
+            body = "По пути ${result.path} нет zswapmgr. Установи Magisk-модуль или укажи путь вручную.",
+            actions = {
+                TextButton(onClick = onEditPath) { Text("Задать путь") }
+                TextButton(onClick = onRetry) { Text("Повторить") }
+            },
+        )
+        is SourceResult.EngineFailed -> Banner(
+            tone = Tone.Error,
+            title = "Движок вернул код ${result.code}",
+            body = result.stderr.ifBlank { "stderr пуст" },
+            actions = { TextButton(onClick = onRetry) { Text("Повторить") } },
+        )
+        is SourceResult.Timeout -> Banner(
+            tone = Tone.Error,
+            title = "Таймаут ${result.timeoutMs} мс",
+            body = "Команда по ${result.path} не завершилась вовремя. Телефон не завис — это только чтение.",
+            actions = { TextButton(onClick = onRetry) { Text("Повторить") } },
+        )
+        is SourceResult.BadOutput -> Banner(
+            tone = Tone.Error,
+            title = "Некорректный JSON",
+            body = result.error + "\n\n" + result.snippet,
+            mono = true,
+        )
+        is SourceResult.IoFailed -> Banner(
+            tone = Tone.Error,
+            title = "Сбой root-шелла",
+            body = result.message,
+        )
+    }
+}
+
+private enum class Tone { Error, Warn }
+
+@Composable
+private fun Banner(
+    tone: Tone,
+    title: String,
+    body: String,
+    mono: Boolean = false,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    val colors = MaterialTheme.colorScheme
+    val container = if (tone == Tone.Error) colors.errorContainer else colors.tertiaryContainer
+    Surface(
+        color = container,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    ) {
+        VColumn(Modifier.padding(12.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                body,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
+            )
+            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth(), content = actions)
+        }
+    }
+}
+
+@Composable
+private fun SectionCard(title: String, rows: List<Pair<String, String>>) {
+    Card(Modifier.fillMaxWidth()) {
+        VColumn(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(6.dp))
+            rows.forEach { (k, v) ->
+                Row(Modifier.fillMaxWidth()) {
+                    Text(
+                        k,
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(v, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverviewPane(status: EngineStatus?, mode: SourceMode) {
+    if (status == null) {
+        Text("Нет данных. Режим: ${if (mode == SourceMode.DEMO) "демо" else "root"}. Кнопка справа сверху — обновить.")
+        return
+    }
+    val d = status.device
+    SectionCard(
+        "Устройство",
+        listOf(
+            "Модель" to (dash(d?.model)),
+            "Платформа" to (dash(d?.board)),
+            "Android API" to (d?.androidSdk?.toString() ?: "—"),
+            "Ядро" to (dash(d?.kernel)),
+            "Magisk" to (dash(d?.magisk)),
+            "Движок" to (dash(status.engine?.version)),
+            "Аптайм" to Format.uptime(status.uptimeS),
+            "Снимок" to Format.epoch(status.ts),
+        ),
+    )
+    val ram = status.ram
+    if (ram == null) {
+        SectionCard("RAM", listOf("Источник" to "нет данных (/proc/meminfo не прочитан)"))
+    } else {
+        val used = (ram.totalKb - ram.availableKb).coerceAtLeast(0)
+        SectionCard(
+            "Память",
+            listOf(
+                "Всего" to Format.kbHuman(ram.totalKb),
+                "Используется (total − available)" to "${Format.kbHuman(used)} · ${Format.percent(used, ram.totalKb)}",
+                "Доступно" to Format.kbHuman(ram.availableKb),
+                "Free" to Format.kbHuman(ram.freeKb),
+                "Buffers + Cached" to Format.kbHuman(ram.buffersKb + ram.cachedKb),
+                "Dirty" to Format.kbHuman(ram.dirtyKb),
+            ),
+        )
+    }
+    val z = status.zram
+    if (z == null || !z.present) {
+        SectionCard("ZRAM", listOf("zram" to "не обнаружен в /sys/block"))
+    } else {
+        val mm = z.mmStat
+        val rows = mutableListOf(
+            "disksize" to Format.bytesHuman(z.diskSizeBytes),
+            "backing_dev" to z.backingDev.orDash,
+            "приоритет" to z.priority.toString(),
+            "io_active" to Format.bool(z.ioActive),
+        )
+        if (mm != null) {
+            rows += listOf(
+                "Занято в RAM (max)" to Format.bytesHuman(mm.memUsedMax),
+                "Сжато" to "${Format.bytesHuman(mm.origData)} → ${Format.bytesHuman(mm.compData)} (${Format.compRatio(mm.origData, mm.compData)})",
+                "Служебная память" to Format.bytesHuman(mm.memUsed),
+                "Zero pages" to mm.zeroPages.toString(),
+                "Same pages" to mm.samePages.toString(),
+                "Упаковано страниц" to mm.pagesCompact.toString(),
+                "Huge (без выгоды)" to mm.hugePages.toString(),
+            )
+        } else {
+            rows += "mm_stat" to "не прочитан"
+        }
+        SectionCard("ZRAM", rows)
+    }
+    val swapSize = status.swaps.sumOf { it.sizeKb }
+    val swapUsed = status.swaps.sumOf { it.usedKb }
+    val swapRows = mutableListOf(
+        "Всего swap" to Format.kbHuman(swapSize),
+        "Занято" to "${Format.kbHuman(swapUsed)} · ${Format.percent(swapUsed, swapSize)}",
+    )
+    status.swaps.forEach { swapRows += it.name to "${Format.kbHuman(it.usedKb)} / ${Format.kbHuman(it.sizeKb)} (prio ${it.priority})" }
+    if (status.swaps.isEmpty()) swapRows += "Активных swap" to "нет"
+    SectionCard("Swap", swapRows)
+}
+
+@Composable
+private fun DetailsPane(status: EngineStatus?) {
+    if (status == null) {
+        Text("Нет данных для деталей.")
+        return
+    }
+    SectionCard(
+        "Sysctls",
+        if (status.sysctls.isEmpty()) listOf("—" to "пусто") else status.sysctls.map { it.key to it.value },
+    )
+    SectionCard(
+        "Возможности ядра (best-effort)",
+        if (status.kernelFeatures.isEmpty()) listOf("—" to "пусто")
+        else status.kernelFeatures.map { it.key to Format.bool(it.value) },
+    )
+    SectionCard(
+        "Что доступно движку (capabilities)",
+        if (status.capabilities.isEmpty()) listOf("—" to "пусто")
+        else status.capabilities.map { it.key to Format.bool(it.value) },
+    )
+    if (status.warnings.isNotEmpty()) {
+        SectionCard("Warnings от движка", status.warnings.mapIndexed { i, w -> "${i + 1}." to w })
+    }
+}
+
+@Composable
+private fun RawPane(status: EngineStatus?) {
+    if (status == null) {
+        Text("Сырого JSON пока нет — переключись в рабочий режим и обнови.")
+        return
+    }
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Text(
+            Parser.pretty(status),
+            Modifier.padding(12.dp),
+            style = MaterialTheme.typography.bodySmall,
+            fontFamily = FontFamily.Monospace,
+        )
+    }
+}
+
+@Composable
+private fun PathDialog(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var text by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Путь к движку") },
+        text = {
+            VColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Ожидается скрипт zswapmgr (после установки Magisk-модуля):")
+                Text(DEFAULT_ENGINE_PATH, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(text, { text = it }, label = { Text("Путь") }, singleLine = true)
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(text) }) { Text("Сохранить") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
+}

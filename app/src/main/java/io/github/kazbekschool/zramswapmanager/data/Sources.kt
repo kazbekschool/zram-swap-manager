@@ -1,0 +1,93 @@
+package io.github.kazbekschool.zramswapmanager.data
+
+import android.content.res.AssetManager
+import com.topjohnwu.superuser.Shell
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+sealed interface SourceResult {
+    data class Ok(val status: EngineStatus, val warnings: List<String>, val durationMs: Long) : SourceResult
+    data object NoRoot : SourceResult
+    data class EngineMissing(val path: String) : SourceResult
+    data class EngineFailed(val path: String, val code: Int, val stderr: String) : SourceResult
+    data class Timeout(val path: String, val timeoutMs: Long) : SourceResult
+    data class BadOutput(val snippet: String, val error: String) : SourceResult
+    data class IoFailed(val message: String) : SourceResult
+}
+
+interface StatusSource {
+    suspend fun status(): SourceResult
+}
+
+class DemoSource(private val assets: AssetManager) : StatusSource {
+    override suspend fun status(): SourceResult = withContext(Dispatchers.IO) {
+        val text = runCatching {
+            assets.open(DEMO_ASSET).bufferedReader().use { it.readText() }
+        }.getOrElse {
+            return@withContext SourceResult.IoFailed("Не найден демо-файл $DEMO_ASSET")
+        }
+        Parser.parse(text).fold(
+            onSuccess = {
+                SourceResult.Ok(
+                    it,
+                    it.warnings + "Демо-режим: данные из assets, устройство не опрашивалось",
+                    0,
+                )
+            },
+            onFailure = { SourceResult.BadOutput(text.take(400), it.message ?: "ошибка разбора демо-JSON") },
+        )
+    }
+
+    companion object {
+        const val DEMO_ASSET = "demo_status.json"
+    }
+}
+
+/**
+ * Единственный канал связи с корнем: одна команда `sh <path> status`.
+ * Таймауты — по spec (5 с). Висящий su-процесс переживёт timeout до своего
+ * возврата (поток-жертва) — осознанное упрощение M3.
+ */
+class RootEngineSource(
+    private val enginePath: () -> String,
+    private val timeoutMs: Long = 5_000,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : StatusSource {
+
+    override suspend fun status(): SourceResult = withContext(dispatcher) {
+        val uid = try {
+            withTimeoutOrNull(timeoutMs) { Shell.cmd("id -u").exec() }
+        } catch (e: Exception) {
+            null
+        }
+        if (uid == null) return@withContext SourceResult.IoFailed("Root-оболочка недоступна (timeout или Magisk отказал)")
+        if (uid.code != 0 || uid.out.firstOrNull()?.trim() != "0") return@withContext SourceResult.NoRoot
+
+        val path = enginePath()
+        val exists = try {
+            withTimeoutOrNull(timeoutMs) { Shell.cmd("[ -f '$path' ] && echo yes || echo no").exec() }
+        } catch (e: Exception) {
+            null
+        } ?: return@withContext SourceResult.Timeout(path, timeoutMs)
+        if (exists.out.firstOrNull()?.trim() != "yes") return@withContext SourceResult.EngineMissing(path)
+
+        val t0 = System.currentTimeMillis()
+        val exec = try {
+            withTimeoutOrNull(timeoutMs) { Shell.cmd("sh '$path' status").exec() }
+        } catch (e: Exception) {
+            null
+        } ?: return@withContext SourceResult.Timeout(path, timeoutMs)
+        val dur = System.currentTimeMillis() - t0
+
+        if (exec.code != 0) {
+            return@withContext SourceResult.EngineFailed(path, exec.code, exec.err.joinToString(" | ").take(300))
+        }
+        val text = exec.out.joinToString("\n")
+        Parser.parse(text).fold(
+            onSuccess = { SourceResult.Ok(it, it.warnings, dur) },
+            onFailure = { SourceResult.BadOutput(text.take(400), it.message ?: "ошибка разбора") },
+        )
+    }
+}

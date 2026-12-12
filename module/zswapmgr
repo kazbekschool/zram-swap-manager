@@ -1,0 +1,137 @@
+#!/system/bin/sh
+# zswapmgr v0.1.0-M3 — read-only status engine for ZRAM Swap Manager.
+# Contract: prints ONE line of JSON (schema v1) on `status`; `version` prints engine info.
+# HARD RULE: never writes to /sys, /proc, /data, /dev; never calls setprop/resetprop.
+# Runs as plain `sh zswapmgr status` via root shell from the APK. Must finish < 2s.
+
+SCHEMA=1
+VERSION="0.1.0-M3"
+WARN=""
+
+warn() {
+  [ -z "$WARN" ] && WARN="\"$1\"" || WARN="$WARN,\"$1\""
+}
+
+str() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+num_or() {
+  case "$1" in
+    ''|*[!0-9]*) printf '%s' "$2" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+case "$1" in
+  version)
+    printf '{"schema":%s,"name":"zswapmgr","version":"%s","readOnly":true,"protocol":"status|version"}\n' "$SCHEMA" "$VERSION"
+    exit 0
+    ;;
+  status|json|"")
+    ;;
+  *)
+    echo "usage: zswapmgr status|version" >&2
+    exit 2
+    ;;
+esac
+
+TS=$(date +%s 2>/dev/null); TS=$(num_or "$TS" 0)
+UP=$(cut -d. -f1 /proc/uptime 2>/dev/null); UP=$(num_or "$UP" 0)
+
+mem() { awk -v k="$1:" '$1==k {print $2; exit}' /proc/meminfo 2>/dev/null; }
+MT=$(mem MemTotal); MF=$(mem MemFree); MA=$(mem MemAvailable)
+MB=$(mem Buffers); MC=$(mem Cached); MD=$(mem Dirty)
+[ -z "$MT" ] && warn "MemTotal unreadable from /proc/meminfo"
+MT=$(num_or "$MT" 0); MF=$(num_or "$MF" 0); MA=$(num_or "$MA" 0)
+MB=$(num_or "$MB" 0); MC=$(num_or "$MC" 0); MD=$(num_or "$MD" 0)
+
+MODEL=$(str "$(getprop ro.product.model 2>/dev/null)")
+BOARD=$(str "$(getprop ro.product.board 2>/dev/null)")
+SDK=$(num_or "$(getprop ro.build.version.sdk 2>/dev/null)" 0)
+KERNEL=$(str "$(uname -r 2>/dev/null)")
+MG=$(magisk -v 2>/dev/null | head -n 1)
+[ -z "$MG" ] && { [ -d /data/adb/magisk ] && MG="detected(no-cli)"; }
+MG=$(str "$MG")
+
+ROOT_OK=false
+[ "$(id -u 2>/dev/null)" = "0" ] && ROOT_OK=true
+
+SWAPS=""
+if [ -r /proc/swaps ]; then
+  while read -r f t sz us pr; do
+    [ "$f" = "Filename" ] && continue
+    [ -z "$f" ] && continue
+    ITEM=$(printf '{"name":"%s","type":"%s","sizeKb":%s,"usedKb":%s,"priority":%s}' \
+      "$(str "$f")" "$(str "$t")" "$(num_or "$sz" 0)" "$(num_or "$us" 0)" "$(num_or "$pr" 0)")
+    [ -z "$SWAPS" ] && SWAPS="$ITEM" || SWAPS="$SWAPS,$ITEM"
+  done < /proc/swaps
+else
+  warn "/proc/swaps not readable"
+fi
+
+ZDEV=""
+[ -e /sys/block/zram0 ] && ZDEV=/sys/block/zram0
+if [ -z "$ZDEV" ]; then
+  for d in /sys/block/*zram*; do
+    [ -e "$d/mm_stat" ] && { ZDEV="$d"; break; }
+  done
+fi
+
+ZPRESENT=false; ZORIG=0; ZCOMP=0; ZZERO=0; ZUSED=0; ZLIM=0; ZUSEDMAX=0
+ZSAME=0; ZPC=0; ZHP=0; ZDISK=0; ZBACK="none"; ZPRIO=0; ZIOA=false
+if [ -n "$ZDEV" ] && [ -r "$ZDEV/mm_stat" ]; then
+  ZPRESENT=true
+  set -- $(cat "$ZDEV/mm_stat" 2>/dev/null)
+  ZORIG=$(num_or "$1" 0); ZCOMP=$(num_or "$2" 0); ZZERO=$(num_or "$3" 0)
+  ZUSED=$(num_or "$4" 0); ZLIM=$(num_or "$5" 0); ZUSEDMAX=$(num_or "$6" 0)
+  ZSAME=$(num_or "$7" 0); ZPC=$(num_or "$8" 0); ZHP=$(num_or "$9" 0)
+  ZDISK=$(num_or "$(cat "$ZDEV/disksize" 2>/dev/null)" 0)
+  ZBACK=$(str "$(cat "$ZDEV/backing_dev" 2>/dev/null)")
+  [ -z "$ZBACK" ] && ZBACK="none"
+  ZPRIO=$(num_or "$(cat "$ZDEV/priority" 2>/dev/null)" 0)
+  [ "$(cat "$ZDEV/io_active" 2>/dev/null)" = "1" ] && ZIOA=true
+else
+  warn "no zram block device found in /sys/block"
+fi
+
+WB=false
+[ -n "$ZDEV" ] && [ -e "$ZDEV/back_writeback" ] && WB=true
+CFG=false
+if [ -e /proc/config.gz ]; then
+  CFG=true
+  zcat /proc/config.gz 2>/dev/null | grep -q 'CONFIG_ZRAM_WRITEBACK=y' && WB=true
+else
+  warn "/proc/config.gz unavailable: kernelFeatures are best-effort"
+fi
+ZSTD=false
+[ -r /proc/crypto ] && grep -q 'zstd' /proc/crypto 2>/dev/null && ZSTD=true
+
+sys() {
+  [ -r "/proc/sys/$1" ] && tr ' \n' ' ' < "/proc/sys/$1" 2>/dev/null
+}
+SWA=$(str "$(num_or "$(sys vm/swappiness | tr -d ' ')" "absent")")
+VCP=$(str "$(num_or "$(sys vm/vfs_cache_pressure | tr -d ' ')" "absent")")
+WSF=$(str "$(num_or "$(sys vm/watermark_scale_factor | tr -d ' ')" "absent")")
+
+printf '{"schema":%s,"engine":{"name":"zswapmgr","version":"%s","readOnly":true},"ts":%s,"uptimeS":%s,' \
+  "$SCHEMA" "$VERSION" "$TS" "$UP"
+printf '"device":{"model":"%s","board":"%s","androidSdk":%s,"kernel":"%s","magisk":"%s"},' \
+  "$MODEL" "$BOARD" "$SDK" "$KERNEL" "$MG"
+printf '"ram":{"totalKb":%s,"freeKb":%s,"availableKb":%s,"buffersKb":%s,"cachedKb":%s,"dirtyKb":%s},' \
+  "$MT" "$MF" "$MA" "$MB" "$MC" "$MD"
+printf '"zram":{"present":%s,"diskSizeBytes":%s,"backingDev":"%s","priority":%s,"ioActive":%s,' \
+  "$ZPRESENT" "$ZDISK" "$ZBACK" "$ZPRIO" "$ZIOA"
+printf '"mmStat":{"origData":%s,"compData":%s,"zeroPages":%s,"memUsed":%s,"memLimit":%s,"memUsedMax":%s,"samePages":%s,"pagesCompact":%s,"hugePages":%s}},' \
+  "$ZORIG" "$ZCOMP" "$ZZERO" "$ZUSED" "$ZLIM" "$ZUSEDMAX" "$ZSAME" "$ZPC" "$ZHP"
+printf '"swaps":[%s],' "$SWAPS"
+printf '"sysctls":{"vm.swappiness":"%s","vm.vfs_cache_pressure":"%s","vm.watermark_scale_factor":"%s"},' \
+  "$SWA" "$VCP" "$WSF"
+printf '"kernelFeatures":{"zram":%s,"zramWriteback":%s,"zstd":%s},' \
+  "$ZPRESENT" "$WB" "$ZSTD"
+printf '"capabilities":{"root":%s,"procConfig":%s,"meminfo":%s,"swapinfo":%s,"zramNode":%s,"engine":true},' \
+  "$ROOT_OK" "$CFG" "$([ -r /proc/meminfo ] && echo true || echo false)" \
+  "$([ -r /proc/swaps ] && echo true || echo false)" "$ZPRESENT"
+printf '"warnings":[%s],"raw":{"scriptVersion":"%s","shell":"%s"}}\n' \
+  "$WARN" "$VERSION" "$(str "$(basename "$(readlink /proc/$$/exe 2>/dev/null || echo sh)")")"
+exit 0

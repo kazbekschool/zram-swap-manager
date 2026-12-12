@@ -1,0 +1,5 @@
+-keepattributes *Annotation*, InnerClasses
+-dontnote kotlinx.serialization.annotations.**
+-keep,includedescriptorclasses class io.github.kazbekschool.zramswapmanager.data.**$$serializer { *; }
+-keepclassmembers class io.github.kazbekschool.zramswapmanager.data.** { *** Companion; }
+-keep class io.github.kazbekschool.zramswapmanager.data.** { *; }
