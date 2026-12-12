@@ -12,11 +12,23 @@ android {
         applicationId = "io.github.kazbekschool.zramswapmanager"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0-M3"
+        versionCode = 2
+        versionName = "0.1.0-M4"
+    }
+
+    signingConfigs {
+        create("stableDebug") {
+            storeFile = rootProject.file("app/zsm-debug.keystore")
+            storePassword = "android"
+            keyAlias = "zsm"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("stableDebug")
+        }
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
