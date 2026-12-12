@@ -111,7 +111,7 @@ fun DashboardScreen() {
             val status = (state.result as? SourceResult.Ok)?.status
             ScrollableContent {
                 when (tab) {
-                    0 -> OverviewPane(status, state.mode)
+                    0 -> OverviewPane(status, state.mode, app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "—")
                     1 -> DetailsPane(status)
                     2 -> RawPane(
                         status = status,
@@ -353,7 +353,7 @@ private fun SectionCard(title: String, rows: List<Pair<String, String>>) {
 }
 
 @Composable
-private fun OverviewPane(status: EngineStatus?, mode: SourceMode) {
+private fun OverviewPane(status: EngineStatus?, mode: SourceMode, appVersion: String) {
     if (status == null) {
         Text("Нет данных. Режим: ${if (mode == SourceMode.DEMO) "демо" else "root"}. Кнопка справа сверху — обновить.")
         return
@@ -362,6 +362,7 @@ private fun OverviewPane(status: EngineStatus?, mode: SourceMode) {
     SectionCard(
         "Устройство",
         listOf(
+            "Приложение" to appVersion,
             "Модель" to (dash(d?.model)),
             "Платформа" to (dash(d?.board)),
             "Android API" to (d?.androidSdk?.toString() ?: "—"),

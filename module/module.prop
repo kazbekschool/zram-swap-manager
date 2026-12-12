@@ -1,6 +1,6 @@
 id=ZramSwapManager
 name=ZRAM Swap Manager
-version=v0.1.0-M5.4
-versionCode=7
+version=v0.1.0-M5.4.1
+versionCode=8
 author=kazbekschool
 description=ZRAM and disk-swap control with validated plan/apply, diagnostics, snapshots and benchmark. Writeback is not enabled automatically.
