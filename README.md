@@ -4,7 +4,7 @@ Magisk-модуль + Android-приложение для управления z
 Xiaomi Redmi Note 8 Pro (begonia, Android 14, ядро 4.14).
 Связанный проект: [miui-recents-magisk](https://github.com/kazbekschool/miui-recents-magisk).
 
-**Текущий милестоун — M5.2.** Помимо status/preflight, снимков и bounded benchmark, движок и APK реально управляют размером/алгоритмом ZRAM и дисковым swap-файлом. Каждый plan/apply проходит whitelist алгоритма, числовые лимиты и проверку module-owned пути; `apply` требует точное `--confirm APPLY`, делает JSON backup status и возвращает ненулевой код с понятной ошибкой при отказе kernel/SELinux. У APK **нет разрешения INTERNET** — данные не отправляются из устройства.
+**Текущий милестоун — M5.3.** Помимо status/preflight, снимков и bounded benchmark, движок и APK реально управляют размером/алгоритмом ZRAM и дисковым swap-файлом. Каждый plan/apply проходит whitelist алгоритма, числовые лимиты и проверку module-owned пути; `apply` требует точное `--confirm APPLY`, делает JSON backup status и возвращает ненулевой код с понятной ошибкой при отказе kernel/SELinux. Сервис Magisk проверяет наличие и `versionName` установленного APK, чтобы engine и приложение не рассинхронизировались. У APK **нет разрешения INTERNET** — данные не отправляются из устройства.
 
 ## Где взять
 
