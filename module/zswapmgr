@@ -1,7 +1,7 @@
 #!/system/bin/sh
-# zswapmgr v0.1.0-M5.3 — fast status plus explicit, validated ZRAM/disk-swap control.
+# zswapmgr v0.1.0-M5.4 — fast status plus explicit, validated ZRAM/disk-swap control.
 SCHEMA=2
-VERSION="0.1.0-M5.3"
+VERSION="0.1.0-M5.4"
 ENGINE_DIR=/data/adb/zram-swap-manager
 BACKUP_DIR=$ENGINE_DIR/backups
 WARN=""
@@ -100,7 +100,7 @@ PREFLIGHT=$(printf '"selinux":{"enforcing":%s,"state":"%s","source":"%s"},"tools
 CAPABILITIES="\"root\":$ROOT_OK,\"procConfig\":$([ -r /proc/config.gz ] && echo true || echo false),\"meminfo\":$([ -r /proc/meminfo ] && echo true || echo false),\"swapinfo\":$([ -r /proc/swaps ] && echo true || echo false),\"zramNode\":$ZPRESENT,\"engine\":true,\"preflight\":true,\"selinuxEnforcing\":$SEBOOL"
 status_json() { printf '{"schema":%s,"engine":{"name":"zswapmgr","version":"%s","readOnly":false},"ts":%s,"uptimeS":%s,' "$SCHEMA" "$VERSION" "$TS" "$UP"; printf '"device":{"model":"%s","board":"%s","androidSdk":%s,"kernel":"%s","magisk":"%s"},' "$MODEL" "$BOARD" "$SDK" "$KERNEL" "$MG"; printf '"ram":{"totalKb":%s,"freeKb":%s,"availableKb":%s,"buffersKb":%s,"cachedKb":%s,"dirtyKb":%s},' "$MT" "$MF" "$MA" "$MB" "$MC" "$MD"; printf '"zram":{"present":%s,"diskSizeBytes":%s,"backingDev":"%s","priority":%s,"ioActive":%s,"compression":{"current":"%s","supported":[%s]},"mmStat":{"origData":%s,"compData":%s,"memUsedTotal":%s,"memLimit":%s,"memUsedMax":%s,"samePages":%s,"pagesCompacted":%s,"hugePages":%s,"hugePagesSince":%s}},' "$ZPRESENT" "$ZDISK" "$ZBACK" "$ZPRIO" "$ZIOA" "$ZALGO" "$ZALGS" "$ZORIG" "$ZCOMP" "$ZUSEDTOTAL" "$ZLIM" "$ZUSEDMAX" "$ZSAME" "$ZPC" "$ZHP" "$ZHPS"; printf '"swaps":[%s],"sysctls":{"vm.swappiness":"%s","vm.vfs_cache_pressure":"%s","vm.watermark_scale_factor":"%s"},' "$SWAPS" "$(str "$(cat /proc/sys/vm/swappiness 2>/dev/null)")" "$(str "$(cat /proc/sys/vm/vfs_cache_pressure 2>/dev/null)")" "$(str "$(cat /proc/sys/vm/watermark_scale_factor 2>/dev/null)")"; printf '"kernelFeatures":{"zram":%s,"zramWriteback":%s,"zstd":%s},"capabilities":{%s},"preflight":{%s},"warnings":[%s],"raw":{"scriptVersion":"%s","shell":"%s"}}\n' "$ZPRESENT" "$([ -e "$ZDEV/back_writeback" ] && echo true || echo false)" "$([ -r /proc/crypto ] && grep -q zstd /proc/crypto 2>/dev/null && echo true || echo false)" "$CAPABILITIES" "${PREFLIGHT:-}" "$WARN" "$VERSION" "$(str "$(basename "$(readlink /proc/$$/exe 2>/dev/null || echo sh)")")"; }
 
-plan_json() { active=false; echo "$SWAPS" | grep -q '"name":"/dev/zram' && active=true; printf '{"schema":%s,"engine":"%s","command":"%s","valid":true,"applySupported":true,"requiresConfirmation":"APPLY","plan":{"algorithm":"%s","zramSizeMiB":%s,"swapPath":"%s","swapSizeMiB":%s,"swapPriority":%s,"actions":["verify root and allowed filesystem","swapoff active zram before algorithm/disksize change","reset zram and set algorithm/disksize","create or recreate swapfile with chmod 600 and mkswap","swapon swapfile with requested priority when supported"],"activeZram":%s,"writeback":"not enabled automatically"}}\n' "$SCHEMA" "$VERSION" "$CMD" "$(str "$ALG")" "$ZMIB" "$(str "$SWAPPATH")" "$SMIB" "$SPRIO" "$active"; }
+plan_json() { active=false; echo "$SWAPS" | grep -q '"name":"/dev/zram' && active=true; printf '{"schema":%s,"engine":"%s","command":"%s","valid":true,"applySupported":true,"requiresConfirmation":"APPLY","plan":{"algorithm":"%s","zramSizeMiB":%s,"swapPath":"%s","swapSizeMiB":%s,"swapPriority":%s,"actions":["verify root, memory headroom and allowed filesystem","create/recreate disk swap and enable it as the temporary receiver","swapoff active zram only after disk swap is active","reset zram, set algorithm/disksize and swapon zram","keep writeback disabled automatically"],"activeZram":%s,"writeback":"not enabled automatically","priorityNote":"larger numeric priority is higher; use a lower value for disk fallback"}}\n' "$SCHEMA" "$VERSION" "$CMD" "$(str "$ALG")" "$ZMIB" "$(str "$SWAPPATH")" "$SMIB" "$SPRIO" "$active"; }
 
 case "$CMD" in
   version) printf '{"schema":%s,"name":"zswapmgr","version":"%s","readOnly":false,"protocol":"status|preflight|plan|benchmark|snapshot|apply"}\n' "$SCHEMA" "$VERSION";;
@@ -117,18 +117,28 @@ case "$CMD" in
     [ -w "$ZDEV/disksize" ] || fail "zram disksize interface is unavailable; swap was not disabled"
     mkdir -p "$BACKUP_DIR" 2>/dev/null || fail "cannot create module-owned backup directory"
     BACKUP="$BACKUP_DIR/status-$TS.json"; status_json > "$BACKUP" 2>/dev/null || fail "cannot write status backup: $BACKUP"
-    for s in /proc/swaps; do :; done
-    if awk '$1 ~ /zram/ {found=1} END {exit(found ? 0 : 1)}' /proc/swaps 2>/dev/null; then swapoff /dev/block/zram0 2>/dev/null || swapoff "$ZDEV" 2>/dev/null || fail "swapoff active zram failed; zram was not reset"; fi
-    if grep -q "[[:space:]]$SWAPPATH[[:space:]]" /proc/swaps 2>/dev/null; then swapoff "$SWAPPATH" 2>/dev/null || fail "swapoff $SWAPPATH failed"; fi
-    printf '1' > "$ZDEV/reset" 2>/dev/null || fail "zram reset failed"
-    if [ -w "$ZDEV/comp_algorithm" ]; then printf '%s' "$ALG" > "$ZDEV/comp_algorithm" 2>/dev/null || fail "kernel rejected compression algorithm $ALG"; else [ "$ZALGO" = "$ALG" ] || fail "zram comp_algorithm is not writable while inactive"; fi
-    [ -w "$ZDEV/disksize" ] || fail "zram disksize interface is unavailable"; ZBYTES=$((ZMIB * 1048576)); printf '%s' "$ZBYTES" > "$ZDEV/disksize" 2>/dev/null || fail "kernel rejected zram disksize"
+    AVAILABLE_KB=$(num_or "$(mem MemAvailable)" 0); ORIG_KB=$((ZORIG / 1024)); REQUIRED_KB=$((ORIG_KB + 262144))
+    if [ "$AVAILABLE_KB" -gt 0 ] && [ "$AVAILABLE_KB" -lt "$REQUIRED_KB" ]; then
+      sync 2>/dev/null || true
+      printf '3' > /proc/sys/vm/drop_caches 2>/dev/null || true
+      AVAILABLE_KB=$(num_or "$(mem MemAvailable)" 0)
+      [ "$AVAILABLE_KB" -ge "$REQUIRED_KB" ] || fail "not enough MemAvailable for safe zram migration (${AVAILABLE_KB} KiB < ${REQUIRED_KB} KiB); swap was not changed"
+    fi
+    # Build and enable the disk swap first: it is the temporary receiver while
+    # active zram pages are brought back and zram is resized.
     mkdir -p "$(dirname "$SWAPPATH")" 2>/dev/null || fail "cannot create swap directory"
     FS=$(awk -v p="$SWAPPATH" '$2==p {print $3; exit}' /proc/mounts 2>/dev/null); case "$FS" in vfat|exfat|fuse|fuseblk) fail "swap path is on unsupported filesystem $FS";; esac
+    if grep -q "[[:space:]]$SWAPPATH[[:space:]]" /proc/swaps 2>/dev/null; then swapoff "$SWAPPATH" 2>/dev/null || fail "swapoff $SWAPPATH failed"; fi
     rm -f "$SWAPPATH" 2>/dev/null || fail "cannot remove old swapfile"
     if command -v fallocate >/dev/null 2>&1; then fallocate -l "$SMIB"M "$SWAPPATH" 2>/dev/null || :; fi
     [ -s "$SWAPPATH" ] || { rm -f "$SWAPPATH"; command -v dd >/dev/null 2>&1 || fail "fallocate and dd unavailable"; dd if=/dev/zero of="$SWAPPATH" bs=1M count="$SMIB" 2>/dev/null || fail "dd failed creating swapfile"; }
     chmod 600 "$SWAPPATH" 2>/dev/null || fail "chmod 600 failed"; command -v mkswap >/dev/null 2>&1 || fail "mkswap unavailable"; mkswap "$SWAPPATH" >/dev/null 2>&1 || fail "mkswap failed"; command -v swapon >/dev/null 2>&1 || fail "swapon unavailable"; swapon -p "$SPRIO" "$SWAPPATH" >/dev/null 2>&1 || swapon "$SWAPPATH" >/dev/null 2>&1 || fail "swapon failed (priority option may be unsupported)"
+    if awk '$1 ~ /zram/ {found=1} END {exit(found ? 0 : 1)}' /proc/swaps 2>/dev/null; then swapoff /dev/block/zram0 2>/dev/null || swapoff "$ZDEV" 2>/dev/null || fail "swapoff active zram failed; disk swap remains active"; fi
+    printf '1' > "$ZDEV/reset" 2>/dev/null || fail "zram reset failed; disk swap remains active"
+    if [ -w "$ZDEV/comp_algorithm" ]; then printf '%s' "$ALG" > "$ZDEV/comp_algorithm" 2>/dev/null || fail "kernel rejected compression algorithm $ALG; disk swap remains active"; else [ "$ZALGO" = "$ALG" ] || fail "zram comp_algorithm is not writable while inactive; disk swap remains active"; fi
+    ZBYTES=$((ZMIB * 1048576)); printf '%s' "$ZBYTES" > "$ZDEV/disksize" 2>/dev/null || fail "kernel rejected zram disksize; disk swap remains active"
+    ZSWAPDEV=/dev/block/zram0; [ -e "$ZSWAPDEV" ] || ZSWAPDEV="$ZDEV"
+    swapon -p "$ZPRIO" "$ZSWAPDEV" >/dev/null 2>&1 || swapon "$ZSWAPDEV" >/dev/null 2>&1 || fail "swapon zram failed; disk swap remains active"
     printf '{"schema":%s,"engine":"%s","command":"apply","applied":true,"backup":"%s","writebackEnabled":false,"message":"ZRAM and disk swap applied; swap was temporarily disabled during resize"}\n' "$SCHEMA" "$VERSION" "$(str "$BACKUP")"; log_event apply "result=ok";;
 esac
 exit 0

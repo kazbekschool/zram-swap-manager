@@ -213,7 +213,7 @@ class RootEngineSource(
             "--swap-path ${quote(request.swapPath)} --swap-size-mib ${request.swapSizeMiB} " +
             "--swap-priority ${request.swapPriority}"
         val confirmation = if (name == "apply") " --confirm APPLY" else ""
-        val timeout = if (name == "apply") 30_000L else timeoutMs
+        val timeout = if (name == "apply") 60_000L else timeoutMs
         return runBlockingCommand("sh ${quote(enginePath())} $name $args$confirmation", timeout)
     }
 

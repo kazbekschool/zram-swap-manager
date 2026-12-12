@@ -52,7 +52,7 @@ class DashboardVM(private val demo: StatusSource, private val root: StatusSource
         zramSizeMiB = prefs?.getString(KEY_ZRAM_SIZE, "2048") ?: "2048",
         swapPath = prefs?.getString(KEY_SWAP_PATH, "/data/adb/zram-swap-manager/swap/swapfile") ?: "/data/adb/zram-swap-manager/swap/swapfile",
         swapSizeMiB = prefs?.getString(KEY_SWAP_SIZE, "1024") ?: "1024",
-        swapPriority = prefs?.getString(KEY_SWAP_PRIORITY, "10") ?: "10",
+        swapPriority = prefs?.getString(KEY_SWAP_PRIORITY, "-3") ?: "-3",
     ))
     val state: StateFlow<UiState> = _state.asStateFlow()
 
