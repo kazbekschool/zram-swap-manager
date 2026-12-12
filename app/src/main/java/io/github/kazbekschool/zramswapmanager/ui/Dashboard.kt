@@ -332,16 +332,19 @@ private fun OverviewPane(status: EngineStatus?, mode: SourceMode) {
             "backing_dev" to z.backingDev.orDash,
             "приоритет" to z.priority.toString(),
             "io_active" to Format.bool(z.ioActive),
+            "алгоритм сжатия" to (z.compression?.current ?: "нет данных"),
+            "доступные алгоритмы" to (z.compression?.supported?.joinToString(", ") ?: "нет данных"),
         )
         if (mm != null) {
             rows += listOf(
-                "Занято в RAM (max)" to Format.bytesHuman(mm.memUsedMax),
                 "Сжато" to "${Format.bytesHuman(mm.origData)} → ${Format.bytesHuman(mm.compData)} (${Format.compRatio(mm.origData, mm.compData)})",
-                "Служебная память" to Format.bytesHuman(mm.memUsed),
-                "Zero pages" to mm.zeroPages.toString(),
+                "Память zram" to Format.bytesHuman(mm.memUsedTotal),
+                "Лимит памяти" to if (mm.memLimit == 0L) "без лимита" else Format.bytesHuman(mm.memLimit),
+                "Память zram (max)" to Format.bytesHuman(mm.memUsedMax),
                 "Same pages" to mm.samePages.toString(),
-                "Упаковано страниц" to mm.pagesCompact.toString(),
-                "Huge (без выгоды)" to mm.hugePages.toString(),
+                "Упаковано страниц" to mm.pagesCompacted.toString(),
+                "Huge pages" to mm.hugePages.toString(),
+                "Huge pages since" to mm.hugePagesSince.toString(),
             )
         } else {
             rows += "mm_stat" to "не прочитан"

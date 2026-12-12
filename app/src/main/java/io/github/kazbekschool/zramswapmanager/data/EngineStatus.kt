@@ -32,13 +32,19 @@ data class RamInfo(
 data class ZramMmStat(
     val origData: Long = 0,
     val compData: Long = 0,
-    val zeroPages: Long = 0,
-    val memUsed: Long = 0,
+    val memUsedTotal: Long = 0,
     val memLimit: Long = 0,
     val memUsedMax: Long = 0,
     val samePages: Long = 0,
-    val pagesCompact: Long = 0,
+    val pagesCompacted: Long = 0,
     val hugePages: Long = 0,
+    val hugePagesSince: Long = 0,
+)
+
+@Serializable
+data class ZramCompression(
+    val current: String = "",
+    val supported: List<String> = emptyList(),
 )
 
 @Serializable
@@ -48,6 +54,7 @@ data class ZramInfo(
     val backingDev: String = "",
     val priority: Long = 0,
     val ioActive: Boolean? = null,
+    val compression: ZramCompression? = null,
     val mmStat: ZramMmStat? = null,
 )
 

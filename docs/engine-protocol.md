@@ -1,7 +1,8 @@
 # Протокол движка `zswapmgr` — схема v1
 
-APK вызывает ровно одну команду: `sh <ENGINE_PATH> status` (root, libsu, таймаут 5 с)
-и ждёт **одну строку JSON**. Никаких иных каналов обмена. `version` — JSON с инфо о движке.
+APK вызывает движок командой `sh <ENGINE_PATH> status` через root `su -c`
+(таймаут 5 с) и ждёт **одну строку JSON**. Никаких сетевых каналов обмена.
+`version` — JSON с инфо о движке.
 
 ## Железные правила
 
@@ -27,7 +28,8 @@ APK вызывает ровно одну команду: `sh <ENGINE_PATH> statu
 | `ram` | obj | все значения kB (как в /proc/meminfo) |
 | `zram.present` | bool | найден блочный узел zram |
 | `zram.diskSizeBytes`, `backingDev`, `priority`, `ioActive` | | узел `/sys/block/zramN` |
-| `zram.mmStat` | obj | origData/compData — байты; pages — штуки; memLimit=0 значит без лимита |
+| `zram.compression` | obj | `current` — алгоритм в квадратных скобках из `comp_algorithm`; `supported` — все алгоритмы ZRAM |
+| `zram.mmStat` | obj | `origData`, `compData`, `memUsedTotal`, `memLimit`, `memUsedMax` — байты; `samePages`, `pagesCompacted`, `hugePages`, `hugePagesSince` — счётчики; `memLimit=0` значит без лимита |
 | `swaps[]` | obj | name/type/sizeKb/usedKb/priority (kB) |
 | `sysctls` | map | значения как строки |
 | `kernelFeatures` | map | best-effort, если `capabilities.procConfig=false` |

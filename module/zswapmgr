@@ -78,22 +78,33 @@ if [ -z "$ZDEV" ]; then
   done
 fi
 
-ZPRESENT=false; ZORIG=0; ZCOMP=0; ZZERO=0; ZUSED=0; ZLIM=0; ZUSEDMAX=0
-ZSAME=0; ZPC=0; ZHP=0; ZDISK=0; ZBACK="none"; ZPRIO=0; ZIOA=false
+ZPRESENT=false; ZORIG=0; ZCOMP=0; ZUSEDTOTAL=0; ZLIM=0; ZUSEDMAX=0
+ZSAME=0; ZPC=0; ZHP=0; ZHPS=0; ZDISK=0; ZBACK="none"; ZPRIO=0; ZIOA=false
+ZALGO=""; ZALGS=""
 if [ -n "$ZDEV" ] && [ -r "$ZDEV/mm_stat" ]; then
   ZPRESENT=true
   set -- $(cat "$ZDEV/mm_stat" 2>/dev/null)
-  ZORIG=$(num_or "$1" 0); ZCOMP=$(num_or "$2" 0); ZZERO=$(num_or "$3" 0)
-  ZUSED=$(num_or "$4" 0); ZLIM=$(num_or "$5" 0); ZUSEDMAX=$(num_or "$6" 0)
-  ZSAME=$(num_or "$7" 0); ZPC=$(num_or "$8" 0); ZHP=$(num_or "$9" 0)
+  ZORIG=$(num_or "$1" 0); ZCOMP=$(num_or "$2" 0); ZUSEDTOTAL=$(num_or "$3" 0)
+  ZLIM=$(num_or "$4" 0); ZUSEDMAX=$(num_or "$5" 0); ZSAME=$(num_or "$6" 0)
+  ZPC=$(num_or "$7" 0); ZHP=$(num_or "$8" 0); ZHPS=$(num_or "$9" 0)
   ZDISK=$(num_or "$(cat "$ZDEV/disksize" 2>/dev/null)" 0)
   ZBACK=$(str "$(cat "$ZDEV/backing_dev" 2>/dev/null)")
   [ -z "$ZBACK" ] && ZBACK="none"
   ZPRIO=$(num_or "$(cat "$ZDEV/priority" 2>/dev/null)" 0)
   [ "$(cat "$ZDEV/io_active" 2>/dev/null)" = "1" ] && ZIOA=true
+  COMP_RAW=$(cat "$ZDEV/comp_algorithm" 2>/dev/null)
+  for ALG in $COMP_RAW; do
+    [ -z "$ALG" ] && continue
+    case "$ALG" in
+      \[*\]) ZALGO=$(str "${ALG#\[}"); ZALGO=$(str "${ZALGO%\]}"); ALG=${ALG#\[}; ALG=${ALG%\]} ;;
+    esac
+    ALG=$(str "$ALG")
+    [ -z "$ZALGS" ] && ZALGS="\"$ALG\"" || ZALGS="$ZALGS,\"$ALG\""
+  done
 else
   warn "no zram block device found in /sys/block"
 fi
+[ -z "$ZALGO" ] && ZALGO="unknown"
 
 WB=false
 [ -n "$ZDEV" ] && [ -e "$ZDEV/back_writeback" ] && WB=true
@@ -122,8 +133,9 @@ printf '"ram":{"totalKb":%s,"freeKb":%s,"availableKb":%s,"buffersKb":%s,"cachedK
   "$MT" "$MF" "$MA" "$MB" "$MC" "$MD"
 printf '"zram":{"present":%s,"diskSizeBytes":%s,"backingDev":"%s","priority":%s,"ioActive":%s,' \
   "$ZPRESENT" "$ZDISK" "$ZBACK" "$ZPRIO" "$ZIOA"
-printf '"mmStat":{"origData":%s,"compData":%s,"zeroPages":%s,"memUsed":%s,"memLimit":%s,"memUsedMax":%s,"samePages":%s,"pagesCompact":%s,"hugePages":%s}},' \
-  "$ZORIG" "$ZCOMP" "$ZZERO" "$ZUSED" "$ZLIM" "$ZUSEDMAX" "$ZSAME" "$ZPC" "$ZHP"
+printf '"compression":{"current":"%s","supported":[%s]},' "$ZALGO" "$ZALGS"
+printf '"mmStat":{"origData":%s,"compData":%s,"memUsedTotal":%s,"memLimit":%s,"memUsedMax":%s,"samePages":%s,"pagesCompacted":%s,"hugePages":%s,"hugePagesSince":%s}},' \
+  "$ZORIG" "$ZCOMP" "$ZUSEDTOTAL" "$ZLIM" "$ZUSEDMAX" "$ZSAME" "$ZPC" "$ZHP" "$ZHPS"
 printf '"swaps":[%s],' "$SWAPS"
 printf '"sysctls":{"vm.swappiness":"%s","vm.vfs_cache_pressure":"%s","vm.watermark_scale_factor":"%s"},' \
   "$SWA" "$VCP" "$WSF"
