@@ -45,6 +45,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -60,6 +62,7 @@ private fun dash(s: String?): String = if (s.isNullOrBlank()) "—" else s
 @Composable
 fun DashboardScreen() {
     val app = LocalContext.current.applicationContext as Application
+    val clipboard = LocalClipboardManager.current
     val vm: DashboardVM = viewModel(factory = DashboardVMFactory(app))
     val state by vm.state.collectAsState()
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -94,6 +97,7 @@ fun DashboardScreen() {
                     result = r,
                     onEditPath = { showPathDialog = true },
                     onRetry = { vm.refresh() },
+                    onCopy = { clipboard.setText(AnnotatedString(diagnosticText(r))) },
                 )
             }
             if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -144,6 +148,7 @@ private fun StatusBanner(
     result: SourceResult,
     onEditPath: () -> Unit,
     onRetry: () -> Unit,
+    onCopy: () -> Unit,
 ) {
     when (result) {
         is SourceResult.Ok -> if (result.warnings.isNotEmpty()) {
@@ -151,19 +156,24 @@ private fun StatusBanner(
                 tone = Tone.Warn,
                 title = "Предупреждения движка (${result.durationMs} мс)",
                 body = result.warnings.joinToString("\n"),
+                actions = { CopyButton(onCopy) },
             )
         }
-        SourceResult.NoRoot -> Banner(
+        is SourceResult.NoRoot -> Banner(
             tone = Tone.Error,
             title = "Нет root-доступа",
-            body = "Magisk не выдал root-шелл. Выдай супепользователя в приложении Magisk и повтори.",
-            actions = { TextButton(onClick = onRetry) { Text("Повторить") } },
+            body = "Magisk не выдал root-шелл.\n\n${result.details}",
+            actions = {
+                CopyButton(onCopy)
+                TextButton(onClick = onRetry) { Text("Повторить") }
+            },
         )
         is SourceResult.EngineMissing -> Banner(
             tone = Tone.Error,
             title = "Движок не найден",
             body = "По пути ${result.path} нет zswapmgr. Установи Magisk-модуль или укажи путь вручную.",
             actions = {
+                CopyButton(onCopy)
                 TextButton(onClick = onEditPath) { Text("Задать путь") }
                 TextButton(onClick = onRetry) { Text("Повторить") }
             },
@@ -172,26 +182,49 @@ private fun StatusBanner(
             tone = Tone.Error,
             title = "Движок вернул код ${result.code}",
             body = result.stderr.ifBlank { "stderr пуст" },
-            actions = { TextButton(onClick = onRetry) { Text("Повторить") } },
+            actions = {
+                CopyButton(onCopy)
+                TextButton(onClick = onRetry) { Text("Повторить") }
+            },
         )
         is SourceResult.Timeout -> Banner(
             tone = Tone.Error,
             title = "Таймаут ${result.timeoutMs} мс",
             body = "Команда по ${result.path} не завершилась вовремя. Телефон не завис — это только чтение.",
-            actions = { TextButton(onClick = onRetry) { Text("Повторить") } },
+            actions = {
+                CopyButton(onCopy)
+                TextButton(onClick = onRetry) { Text("Повторить") }
+            },
         )
         is SourceResult.BadOutput -> Banner(
             tone = Tone.Error,
             title = "Некорректный JSON",
             body = result.error + "\n\n" + result.snippet,
             mono = true,
+            actions = { CopyButton(onCopy) },
         )
         is SourceResult.IoFailed -> Banner(
             tone = Tone.Error,
             title = "Сбой root-шелла",
             body = result.message,
+            actions = { CopyButton(onCopy) },
         )
     }
+}
+
+@Composable
+private fun RowScope.CopyButton(onCopy: () -> Unit) {
+    TextButton(onClick = onCopy) { Text("Копировать") }
+}
+
+private fun diagnosticText(result: SourceResult): String = when (result) {
+    is SourceResult.Ok -> result.warnings.joinToString("\n")
+    is SourceResult.NoRoot -> "Нет root-доступа\n${result.details}"
+    is SourceResult.EngineMissing -> "Движок не найден: ${result.path}"
+    is SourceResult.EngineFailed -> "Движок вернул код ${result.code}\n${result.stderr}"
+    is SourceResult.Timeout -> "Таймаут ${result.timeoutMs} мс: ${result.path}"
+    is SourceResult.BadOutput -> "${result.error}\n\n${result.snippet}"
+    is SourceResult.IoFailed -> result.message
 }
 
 private enum class Tone { Error, Warn }

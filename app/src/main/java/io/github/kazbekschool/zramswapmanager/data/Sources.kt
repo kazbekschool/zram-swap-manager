@@ -10,7 +10,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface SourceResult {
     data class Ok(val status: EngineStatus, val warnings: List<String>, val durationMs: Long) : SourceResult
-    data object NoRoot : SourceResult
+    data class NoRoot(val details: String) : SourceResult
     data class EngineMissing(val path: String) : SourceResult
     data class EngineFailed(val path: String, val code: Int, val stderr: String) : SourceResult
     data class Timeout(val path: String, val timeoutMs: Long) : SourceResult
@@ -72,6 +72,8 @@ object RootShell {
 
     fun exec(vararg commands: String): Shell.Result =
         checkNotNull(shell).newJob().add(*commands).exec()
+
+    fun candidateDescription(): String = candidates.joinToString(", ")
 }
 
 /**
@@ -86,9 +88,16 @@ class RootEngineSource(
 ) : StatusSource {
 
     override suspend fun status(): SourceResult = withContext(dispatcher) {
-        val suPath = RootShell.configure()
+        val suPath = try {
+            RootShell.configure()
+        } catch (e: Exception) {
+            return@withContext SourceResult.IoFailed(
+                "Не удалось запустить root shell. Проверены: ${RootShell.candidateDescription()}. " +
+                    (e.message ?: e::class.simpleName.orEmpty()),
+            )
+        }
         val uid = try {
-            withTimeoutOrNull(timeoutMs) { RootShell.exec("id -u") }
+            withTimeoutOrNull(timeoutMs) { RootShell.exec("id -u", "id", "command -v su") }
         } catch (e: Exception) {
             null
         }
@@ -98,7 +107,9 @@ class RootEngineSource(
             )
         }
         if (uid.code != 0 || uid.out.none { it.trim() == "0" }) {
-            return@withContext SourceResult.NoRoot
+            return@withContext SourceResult.NoRoot(
+                "su path: $suPath\nexit code: ${uid.code}\nstdout:\n${uid.out.joinToString("\n")}\nstderr:\n${uid.err.joinToString("\n")}",
+            )
         }
 
         val path = enginePath()
