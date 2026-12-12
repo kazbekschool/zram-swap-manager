@@ -4,7 +4,7 @@ Magisk-модуль + Android-приложение для управления z
 Xiaomi Redmi Note 8 Pro (begonia, Android 14, ядро 4.14).
 Связанный проект: [miui-recents-magisk](https://github.com/kazbekschool/miui-recents-magisk).
 
-**Текущий милестоун — M5.1.** Помимо status/preflight, снимков и bounded benchmark, движок и APK реально управляют размером/алгоритмом ZRAM и дисковым swap-файлом. Каждый plan/apply проходит whitelist алгоритма, числовые лимиты и проверку module-owned пути; `apply` требует точное `--confirm APPLY`, делает JSON backup status и возвращает ненулевой код с понятной ошибкой при отказе kernel/SELinux. У APK **нет разрешения INTERNET** — данные не отправляются из устройства.
+**Текущий милестоун — M5.2.** Помимо status/preflight, снимков и bounded benchmark, движок и APK реально управляют размером/алгоритмом ZRAM и дисковым swap-файлом. Каждый plan/apply проходит whitelist алгоритма, числовые лимиты и проверку module-owned пути; `apply` требует точное `--confirm APPLY`, делает JSON backup status и возвращает ненулевой код с понятной ошибкой при отказе kernel/SELinux. У APK **нет разрешения INTERNET** — данные не отправляются из устройства.
 
 ## Где взять
 
@@ -65,7 +65,7 @@ module/         содержимое Magisk-модуля: module.prop, zswapmgr,
 docs/           протокол движка, roadmap
 ```
 
-## M5.1: диагностика и управление
+## M5.2: диагностика и управление
 
 В режиме `ROOT` доступны вкладки «Обзор», «Детали», «Сырые данные» и «Настройки».
 В «Настройках» доступны status/preflight, снимки, bounded benchmark и реальные поля управления ZRAM/disk swap. Сначала строится план, затем AlertDialog перечисляет swapoff/reset/recreate действия и только после подтверждения запускает apply. Swapfile создаётся только в module-owned каталогах, с chmod 600, mkswap и swapon.
@@ -100,3 +100,8 @@ docs/           протокол движка, roadmap
 - M5 использует стабильный личный ключ `app/zsm-debug.keystore`, чтобы `pm install -r`
   мог обновлять APK. Ключ намеренно не является секретом и не предназначен для
   публичного коммерческого распространения приложения.
+
+
+### INSTALL_FAILED_UPDATE_INCOMPATIBLE
+
+Если Android показывает `INSTALL_FAILED_UPDATE_INCOMPATIBLE` после смены подписи, удалите старый APK приложения и перезагрузите устройство. После этого установите Magisk ZIP: `service.sh` установит APK заново. Не ослабляйте подпись и не устанавливайте APK вручную поверх приложения с другой подписью.

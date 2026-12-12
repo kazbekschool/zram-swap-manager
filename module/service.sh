@@ -28,6 +28,7 @@ if [ -f "$APK" ] && command -v sha256sum >/dev/null 2>&1; then
 fi
 
 # Warm-up check: log one line so we can verify the engine runs after boot.
+sh "$MODDIR/zswapmgr" log module_startup "service ready" >/dev/null 2>&1 || true
 LOG=/data/adb/zram-swap-manager-boot.log
 {
   echo "boot check: $(date)"

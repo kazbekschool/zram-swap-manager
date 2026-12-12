@@ -42,7 +42,11 @@ jobs:
         run: cp app/build/outputs/apk/debug/app-debug.apk module/ZramSwapManager.apk
 
       - name: Package Magisk module
-        run: cd module && zip -r ../ZramSwapManager-v0.1.0-M5.1.zip . -x '.*' && cd ..
+        run: |
+          VERSION=$(sed -n 's/^version=//p' module/module.prop | sed 's/^v//')
+          ZIP="ZramSwapManager-v${VERSION}.zip"
+          (cd module && zip -r "../${ZIP}" . -x '.*')
+          echo "ZIP=${ZIP}" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -53,4 +57,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: magisk-module-zip
-          path: ZramSwapManager-v0.1.0-M5.1.zip
+          path: ${{ env.ZIP }}

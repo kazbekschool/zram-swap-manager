@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "engine": {"name": "zswapmgr", "version": "0.1.0-M3", "readOnly": true},
+  "ts": 1797063517,
+  "uptimeS": 6237,
+  "device": {"model": "Redmi Note 8 Pro", "board": "begonia", "androidSdk": 34, "kernel": "4.14.336-perf", "magisk": "31.1:MAGISK:R"},
+  "ram": {"totalKb": 5772108, "freeKb": 137844, "availableKb": 1594200, "buffersKb": 11276, "cachedKb": 1521840, "dirtyKb": 396},
+  "zram": {"present": true, "diskSizeBytes": 3249946624, "backingDev": "none", "priority": 0, "ioActive": false, "mmStat": {"origData": 433455104, "compData": 110848471, "zeroPages": 116535296, "memUsed": 0, "memLimit": 130891776, "memUsedMax": 14200, "samePages": 3555, "pagesCompact": 3758, "hugePages": 0}},
+  "swaps": [{"name": "/dev/block/zram0", "type": "partition", "sizeKb": 3173772, "usedKb": 450676, "priority": 0}],
+  "sysctls": {"vm.swappiness": "60", "vm.vfs_cache_pressure": "100", "vm.watermark_scale_factor": "10"},
+  "kernelFeatures": {"zram": true, "zramWriteback": true, "zstd": false},
+  "capabilities": {"root": true, "procConfig": true, "meminfo": true, "swapinfo": true, "zramNode": true, "engine": true},
+  "warnings": [],
+  "raw": {"scriptVersion": "0.1.0-M3", "shell": "sh"}
+}

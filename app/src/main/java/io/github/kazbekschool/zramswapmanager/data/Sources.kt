@@ -3,6 +3,7 @@ package io.github.kazbekschool.zramswapmanager.data
 import android.content.res.AssetManager
 import java.io.File
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -25,6 +26,7 @@ interface StatusSource {
 }
 
 interface EngineOperations {
+    suspend fun log(event: String, message: String = ""): EngineCommandResult
     suspend fun snapshot(path: String): EngineCommandResult
     suspend fun benchmark(seconds: Int = 3): EngineCommandResult
     suspend fun plan(request: SwapControlRequest): EngineCommandResult
@@ -96,13 +98,19 @@ object RootShell {
     fun exec(command: String, timeoutMs: Long): Result? {
         val path = selected ?: configure()
         val process = ProcessBuilder(path, "-c", command).start()
+        val out = StringBuilder()
+        val err = StringBuilder()
+        val outThread = thread(start = true, name = "zsm-stdout") { process.inputStream.bufferedReader().useLines { it.forEach { line -> out.append(line).append('\n') } } }
+        val errThread = thread(start = true, name = "zsm-stderr") { process.errorStream.bufferedReader().useLines { it.forEach { line -> err.append(line).append('\n') } } }
         if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
             process.destroyForcibly()
+            outThread.join(250)
+            errThread.join(250)
             return null
         }
-        val out = process.inputStream.bufferedReader().use { it.readText() }
-        val err = process.errorStream.bufferedReader().use { it.readText() }
-        return Result(process.exitValue(), out, err)
+        outThread.join(1000)
+        errThread.join(1000)
+        return Result(process.exitValue(), out.toString(), err.toString())
     }
 
     fun candidateDescription(): String = candidates.joinToString(", ")
@@ -185,6 +193,8 @@ class RootEngineSource(
             ?: EngineCommandResult(-1, "", "timeout", elapsed)
     }
 
+    override suspend fun log(event: String, message: String): EngineCommandResult = command("sh ${quote(enginePath())} log ${quote(event)} ${quote(message.take(240))}", timeoutMs)
+
     override suspend fun snapshot(path: String): EngineCommandResult {
         val valid = path.matches(Regex("^/(data/adb/zram-swap-manager/snapshots|sdcard/Download/ZramSwapManager|storage/emulated/0/Download/ZramSwapManager)/[^/]+\\.json$")) && !path.contains("..")
         if (!valid) return EngineCommandResult(3, "", "snapshot path rejected", 0)
@@ -193,7 +203,7 @@ class RootEngineSource(
 
     override suspend fun benchmark(seconds: Int): EngineCommandResult {
         val bounded = seconds.coerceIn(1, 10)
-        return command("sh ${quote(enginePath())} benchmark $bounded", (bounded + 2L) * 1000L)
+        return command("sh ${quote(enginePath())} benchmark $bounded", 5_000L)
     }
 
     private fun controlCommand(name: String, request: SwapControlRequest): EngineCommandResult {

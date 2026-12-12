@@ -38,4 +38,6 @@ APK вызывает движок командой `sh <ENGINE_PATH> status` ч�
 | `raw` | map | свободные поля (shell и т.п.) |
 
 ## Пример
+
+Реальный fixture Redmi Note 8 Pro: `docs/fixtures/redmi-note-8-pro-status.json`; ParserTest валидирует его поля.
 См. `app/src/main/assets/demo_status.json` — он же тестовый ресурс парсера.

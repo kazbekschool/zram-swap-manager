@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
 object Parser {
 
     const val EXPECTED_SCHEMA = 2
+    private val supportedSchemas = setOf(1, EXPECTED_SCHEMA)
 
     private val lenient = Json {
         ignoreUnknownKeys = true
@@ -21,7 +22,7 @@ object Parser {
         require(trimmed.isNotEmpty()) { "Пустой вывод движка" }
         require(trimmed.startsWith("{")) { "Вывод не похож на JSON" }
         val status = lenient.decodeFromString<EngineStatus>(trimmed)
-        require(status.schema == EXPECTED_SCHEMA) {
+        require(status.schema in supportedSchemas) {
             "Неизвестная схема протокола ${status.schema} — нужно обновить приложение"
         }
         status

@@ -35,6 +35,19 @@ class ParserTest {
     }
 
     @Test
+    fun parsesRedmiNote8ProFixture() {
+        val text = javaClass.classLoader!!.getResourceAsStream("redmi-note-8-pro-status.json")!!
+            .bufferedReader().use { it.readText() }
+        val s = Parser.parse(text).getOrThrow()
+        assertEquals("Redmi Note 8 Pro", s.device?.model)
+        assertEquals("begonia", s.device?.board)
+        assertEquals(5772108L, s.ram?.totalKb)
+        assertEquals(3249946624L, s.zram?.diskSizeBytes)
+        assertEquals(450676L, s.swaps.single().usedKb)
+        assertEquals(1, s.schema)
+    }
+
+    @Test
     fun minimalJsonGetsDefaults() {
         val s = Parser.parse("""{"schema":2}""").getOrThrow()
         assertEquals(2, s.schema)

@@ -173,6 +173,11 @@ private fun SettingsPane(state: UiState, vm: DashboardVM, onApply: () -> Unit) {
     ))
     Card(Modifier.fillMaxWidth()) { VColumn(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Снимок JSON / лог", style = MaterialTheme.typography.titleMedium)
+        Text("Лог событий: $PROJECT_LOG_PATH", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+        Text("Ограниченный append-log: только запуск, операции и результаты; stdout целиком не записывается.", style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { vm.writeTestMarker() }) { Text("Записать тестовую отметку") }
+        }
         Text("Разрешены только /data/adb/.../snapshots/*.json или Download/ZramSwapManager/*.json.", style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(path, { path = it }, label = { Text("Путь") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
