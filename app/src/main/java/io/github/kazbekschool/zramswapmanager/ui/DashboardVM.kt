@@ -9,6 +9,7 @@ import io.github.kazbekschool.zramswapmanager.data.EngineOperations
 import io.github.kazbekschool.zramswapmanager.data.RootEngineSource
 import io.github.kazbekschool.zramswapmanager.data.SourceResult
 import io.github.kazbekschool.zramswapmanager.data.StatusSource
+import io.github.kazbekschool.zramswapmanager.data.SwapControlRequest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,6 +19,11 @@ const val DEFAULT_ENGINE_PATH = "/data/adb/modules/ZramSwapManager/zswapmgr"
 const val PREFS_NAME = "zsm_prefs"
 const val KEY_ENGINE_PATH = "engine_path"
 const val KEY_SNAPSHOT_PATH = "snapshot_path"
+const val KEY_SWAP_ALGORITHM = "swap_algorithm"
+const val KEY_ZRAM_SIZE = "zram_size"
+const val KEY_SWAP_PATH = "swap_path"
+const val KEY_SWAP_SIZE = "swap_size"
+const val KEY_SWAP_PRIORITY = "swap_priority"
 
 enum class SourceMode { DEMO, ENGINE }
 
@@ -27,77 +33,39 @@ data class UiState(
     val result: SourceResult? = null,
     val enginePath: String = DEFAULT_ENGINE_PATH,
     val snapshotPath: String = "/data/adb/zram-swap-manager/snapshots/status.json",
+    val algorithm: String = "lz4",
+    val zramSizeMiB: String = "2048",
+    val swapPath: String = "/data/adb/zram-swap-manager/swap/swapfile",
+    val swapSizeMiB: String = "1024",
+    val swapPriority: String = "10",
+    val plan: String? = null,
+    val applyInProgress: Boolean = false,
     val operationMessage: String? = null,
 )
 
-class DashboardVM(
-    private val demo: StatusSource,
-    private val root: StatusSource,
-    private val prefs: android.content.SharedPreferences?,
-) : ViewModel() {
-
-    private val _state = MutableStateFlow(
-        UiState(
-            enginePath = prefs?.getString(KEY_ENGINE_PATH, DEFAULT_ENGINE_PATH) ?: DEFAULT_ENGINE_PATH,
-            snapshotPath = prefs?.getString(KEY_SNAPSHOT_PATH, "/data/adb/zram-swap-manager/snapshots/status.json") ?: "/data/adb/zram-swap-manager/snapshots/status.json",
-        ),
-    )
+class DashboardVM(private val demo: StatusSource, private val root: StatusSource, private val prefs: android.content.SharedPreferences?) : ViewModel() {
+    private val _state = MutableStateFlow(UiState(
+        enginePath = prefs?.getString(KEY_ENGINE_PATH, DEFAULT_ENGINE_PATH) ?: DEFAULT_ENGINE_PATH,
+        snapshotPath = prefs?.getString(KEY_SNAPSHOT_PATH, "/data/adb/zram-swap-manager/snapshots/status.json") ?: "/data/adb/zram-swap-manager/snapshots/status.json",
+        algorithm = prefs?.getString(KEY_SWAP_ALGORITHM, "lz4") ?: "lz4",
+        zramSizeMiB = prefs?.getString(KEY_ZRAM_SIZE, "2048") ?: "2048",
+        swapPath = prefs?.getString(KEY_SWAP_PATH, "/data/adb/zram-swap-manager/swap/swapfile") ?: "/data/adb/zram-swap-manager/swap/swapfile",
+        swapSizeMiB = prefs?.getString(KEY_SWAP_SIZE, "1024") ?: "1024",
+        swapPriority = prefs?.getString(KEY_SWAP_PRIORITY, "10") ?: "10",
+    ))
     val state: StateFlow<UiState> = _state.asStateFlow()
 
-    fun refresh() {
-        val current = _state.value
-        if (current.loading) return
-        _state.value = current.copy(loading = true)
-        viewModelScope.launch {
-            val source = if (current.mode == SourceMode.DEMO) demo else root
-            val result = source.status()
-            _state.value = _state.value.copy(loading = false, result = result)
-        }
-    }
-
-    fun toggleMode() {
-        val next = if (_state.value.mode == SourceMode.DEMO) SourceMode.ENGINE else SourceMode.DEMO
-        _state.value = _state.value.copy(mode = next, result = null)
-        refresh()
-    }
-
-    fun setSnapshotPath(path: String) {
-        val trimmed = path.trim()
-        if (trimmed.isEmpty()) return
-        prefs?.edit()?.putString(KEY_SNAPSHOT_PATH, trimmed)?.apply()
-        _state.value = _state.value.copy(snapshotPath = trimmed)
-    }
-
-    fun saveSnapshot() {
-        val ops = root as? EngineOperations ?: return
-        val path = _state.value.snapshotPath
-        viewModelScope.launch {
-            val r = ops.snapshot(path)
-            _state.value = _state.value.copy(operationMessage = if (r.code == 0) "Снимок сохранён: $path" else "Снимок отклонён: ${r.err}")
-        }
-    }
-
-    fun runBenchmark() {
-        val ops = root as? EngineOperations ?: return
-        viewModelScope.launch {
-            val r = ops.benchmark(3)
-            _state.value = _state.value.copy(operationMessage = if (r.code == 0) "Benchmark: ${r.out.trim()}" else "Benchmark недоступен: ${r.err}")
-        }
-    }
-
-    fun setEnginePath(path: String) {
-        val trimmed = path.trim()
-        if (trimmed.isEmpty()) return
-        prefs?.edit()?.putString(KEY_ENGINE_PATH, trimmed)?.apply()
-        _state.value = _state.value.copy(enginePath = trimmed)
-    }
+    fun refresh() { val current = _state.value; if (current.loading) return; _state.value = current.copy(loading = true); viewModelScope.launch { val source = if (current.mode == SourceMode.DEMO) demo else root; _state.value = _state.value.copy(loading = false, result = source.status()) } }
+    fun toggleMode() { val next = if (_state.value.mode == SourceMode.DEMO) SourceMode.ENGINE else SourceMode.DEMO; _state.value = _state.value.copy(mode = next, result = null, plan = null); refresh() }
+    fun setSnapshotPath(path: String) { val v = path.trim(); if (v.isEmpty()) return; prefs?.edit()?.putString(KEY_SNAPSHOT_PATH, v)?.apply(); _state.value = _state.value.copy(snapshotPath = v) }
+    fun saveSnapshot() { val ops = root as? EngineOperations ?: return; val path = _state.value.snapshotPath; viewModelScope.launch { val r = ops.snapshot(path); _state.value = _state.value.copy(operationMessage = if (r.code == 0) "Снимок сохранён: $path" else "Снимок отклонён: ${r.err}") } }
+    fun runBenchmark() { val ops = root as? EngineOperations ?: return; viewModelScope.launch { val r = ops.benchmark(3); _state.value = _state.value.copy(operationMessage = if (r.code == 0) "Benchmark: ${r.out.trim()}" else "Benchmark недоступен: ${r.err}") } }
+    fun setEnginePath(path: String) { val v = path.trim(); if (v.isEmpty()) return; prefs?.edit()?.putString(KEY_ENGINE_PATH, v)?.apply(); _state.value = _state.value.copy(enginePath = v) }
+    fun setControlValues(algorithm: String, zram: String, path: String, swap: String, priority: String) { prefs?.edit()?.putString(KEY_SWAP_ALGORITHM, algorithm)?.putString(KEY_ZRAM_SIZE, zram)?.putString(KEY_SWAP_PATH, path)?.putString(KEY_SWAP_SIZE, swap)?.putString(KEY_SWAP_PRIORITY, priority)?.apply(); _state.value = _state.value.copy(algorithm = algorithm, zramSizeMiB = zram, swapPath = path, swapSizeMiB = swap, swapPriority = priority) }
+    private fun request(): SwapControlRequest? = _state.value.let { runCatching { SwapControlRequest(it.algorithm, it.zramSizeMiB.toInt(), it.swapPath, it.swapSizeMiB.toInt(), it.swapPriority.toInt()) }.getOrNull() }
+    fun planControl() { if (_state.value.mode == SourceMode.DEMO) { _state.value = _state.value.copy(operationMessage = "Демо-режим не выполняет plan/apply"); return }; val ops = root as? EngineOperations ?: return; val req = request() ?: run { _state.value = _state.value.copy(operationMessage = "Проверьте числовые поля"); return }; viewModelScope.launch { val r = ops.plan(req); _state.value = _state.value.copy(plan = r.out.ifBlank { r.err }, operationMessage = if (r.code == 0) "План построен" else "План отклонён: ${r.err}") } }
+    fun applyControl() { if (_state.value.mode == SourceMode.DEMO) { _state.value = _state.value.copy(operationMessage = "Демо-режим не выполняет apply"); return }; val ops = root as? EngineOperations ?: return; val req = request() ?: run { _state.value = _state.value.copy(operationMessage = "Проверьте числовые поля"); return }; _state.value = _state.value.copy(applyInProgress = true); viewModelScope.launch { val r = ops.apply(req); _state.value = _state.value.copy(applyInProgress = false, operationMessage = if (r.code == 0) "Применено: ${r.out.trim()}" else "Apply не выполнен: ${r.err.ifBlank { r.out }}"); if (r.code == 0) refresh() } }
 }
 
 @Suppress("UNCHECKED_CAST")
-class DashboardVMFactory(private val app: Application) : ViewModelProvider.Factory {
-    override fun <T : ViewModel> create(modelClass: Class<T>): T {
-        val prefs = app.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
-        val path = { prefs.getString(KEY_ENGINE_PATH, DEFAULT_ENGINE_PATH) ?: DEFAULT_ENGINE_PATH }
-        return DashboardVM(DemoSource(app.assets), RootEngineSource(path), prefs) as T
-    }
-}
+class DashboardVMFactory(private val app: Application) : ViewModelProvider.Factory { override fun <T : ViewModel> create(modelClass: Class<T>): T { val prefs = app.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE); val path = { prefs.getString(KEY_ENGINE_PATH, DEFAULT_ENGINE_PATH) ?: DEFAULT_ENGINE_PATH }; return DashboardVM(DemoSource(app.assets), RootEngineSource(path), prefs) as T } }

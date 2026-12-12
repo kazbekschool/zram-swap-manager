@@ -121,3 +121,17 @@ data class EngineStatus(
     val warnings: List<String> = emptyList(),
     val raw: Map<String, String> = emptyMap(),
 )
+
+data class SwapControlRequest(
+    val algorithm: String,
+    val zramSizeMiB: Int,
+    val swapPath: String,
+    val swapSizeMiB: Int,
+    val swapPriority: Int,
+)
+
+data class EnginePlan(
+    val raw: String,
+    val valid: Boolean,
+    val error: String? = null,
+)

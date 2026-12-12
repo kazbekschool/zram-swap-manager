@@ -68,6 +68,7 @@ fun DashboardScreen() {
     val state by vm.state.collectAsState()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var showPathDialog by remember { mutableStateOf(false) }
+    var showApplyDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (state.result == null) vm.refresh()
@@ -116,7 +117,7 @@ fun DashboardScreen() {
                         status = status,
                         onCopy = { status?.let { clipboard.setText(AnnotatedString(Parser.pretty(it))) } },
                     )
-                    else -> SettingsPane(state, vm)
+                    else -> SettingsPane(state, vm, onApply = { showApplyDialog = true })
                 }
             }
         }
@@ -133,15 +134,42 @@ fun DashboardScreen() {
             },
         )
     }
+    if (showApplyDialog) {
+        AlertDialog(
+            onDismissRequest = { showApplyDialog = false },
+            title = { Text("Подтвердить применение") },
+            text = {
+                VColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Будут выполнены реальные операции с root-доступом:")
+                    Text("• временный swapoff активного zram и swapfile")
+                    Text("• reset zram, смена алгоритма и disksize")
+                    Text("• создание/пересоздание swapfile, chmod 600, mkswap и swapon")
+                    Text("Swap будет временно отключён во время resize. Writeback автоматически не включается.", color = MaterialTheme.colorScheme.error)
+                    val used = (state.result as? SourceResult.Ok)?.status?.swaps?.sumOf { it.usedKb } ?: 0
+                    if (used > 0) Text("Предупреждение: сейчас используется ${Format.kbHuman(used)} swap.", color = MaterialTheme.colorScheme.error)
+                    Text("План:\n${state.plan ?: "сначала нажмите «Показать план»"}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = { TextButton(enabled = state.plan != null && !state.applyInProgress && state.mode == SourceMode.ENGINE, onClick = { showApplyDialog = false; vm.applyControl() }) { Text("ПРИМЕНИТЬ") } },
+            dismissButton = { TextButton(onClick = { showApplyDialog = false }) { Text("Отмена") } },
+        )
+    }
 }
 
 @Composable
-private fun SettingsPane(state: UiState, vm: DashboardVM) {
+private fun SettingsPane(state: UiState, vm: DashboardVM, onApply: () -> Unit) {
     var path by remember(state.snapshotPath) { mutableStateOf(state.snapshotPath) }
+    var algorithm by remember(state.algorithm) { mutableStateOf(state.algorithm) }
+    var zram by remember(state.zramSizeMiB) { mutableStateOf(state.zramSizeMiB) }
+    var swapPath by remember(state.swapPath) { mutableStateOf(state.swapPath) }
+    var swapSize by remember(state.swapSizeMiB) { mutableStateOf(state.swapSizeMiB) }
+    var priority by remember(state.swapPriority) { mutableStateOf(state.swapPriority) }
+    val status = (state.result as? SourceResult.Ok)?.status
+    val supported = status?.zram?.compression?.supported.orEmpty()
     SectionCard("Возможности и preflight", listOf(
         "SELinux enforcing" to Format.bool((state.result as? SourceResult.Ok)?.status?.preflight?.selinux?.enforcing),
         "Безопасно для apply" to Format.bool((state.result as? SourceResult.Ok)?.status?.preflight?.safeForApply),
-        "Режим" to "только чтение; опасные записи отключены",
+        "Режим" to if (state.mode == SourceMode.DEMO) "демо: apply запрещён" else "root: управление доступно",
     ))
     Card(Modifier.fillMaxWidth()) { VColumn(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Снимок JSON / лог", style = MaterialTheme.typography.titleMedium)
@@ -152,7 +180,19 @@ private fun SettingsPane(state: UiState, vm: DashboardVM) {
             Button(onClick = { vm.runBenchmark() }) { Text("Benchmark (3 s)") }
         }
         Text("Benchmark читает только /proc и zram sysfs, максимум 10 секунд; swap не отключается.", style = MaterialTheme.typography.bodySmall)
-        Text("Apply отключён: preflight не подтверждает безопасность активного zram/swap; swapoff/reset не выполняются.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        Text("Управление ZRAM и disk swap", style = MaterialTheme.typography.titleMedium)
+        Text("Алгоритмы из status: ${supported.joinToString().ifBlank { "нет данных" }}", style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(algorithm, { algorithm = it }, label = { Text("Алгоритм") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(zram, { zram = it }, label = { Text("ZRAM MiB (256..8192)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(swapPath, { swapPath = it }, label = { Text("Путь disk swap") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(swapSize, { swapSize = it }, label = { Text("Disk swap MiB (128..8192)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(priority, { priority = it }, label = { Text("Приоритет") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { vm.setControlValues(algorithm, zram, swapPath, swapSize, priority); vm.planControl() }) { Text("Показать план") }
+            Button(enabled = state.plan != null && state.mode == SourceMode.ENGINE, onClick = onApply) { Text("Apply") }
+        }
+        state.plan?.let { Text(it, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
+        Text("Apply требует точного подтверждения APPLY; writeback не включается автоматически.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         state.operationMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     } }
 }

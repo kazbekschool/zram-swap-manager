@@ -1,6 +1,6 @@
 id=ZramSwapManager
 name=ZRAM Swap Manager
-version=v0.1.0-M5
-versionCode=3
+version=v0.1.0-M5.1
+versionCode=4
 author=kazbekschool
-description=ZRAM/swap diagnostics, snapshots and bounded benchmark dashboard. M5 bundles the APK; apply is guarded.
+description=ZRAM and disk-swap control with validated plan/apply, diagnostics, snapshots and benchmark. Writeback is not enabled automatically.

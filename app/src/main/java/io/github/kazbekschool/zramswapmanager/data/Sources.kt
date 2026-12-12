@@ -27,6 +27,21 @@ interface StatusSource {
 interface EngineOperations {
     suspend fun snapshot(path: String): EngineCommandResult
     suspend fun benchmark(seconds: Int = 3): EngineCommandResult
+    suspend fun plan(request: SwapControlRequest): EngineCommandResult
+    suspend fun apply(request: SwapControlRequest): EngineCommandResult
+}
+
+object SwapControlValidation {
+    val algorithms = setOf("lzo", "lz4", "zstd", "deflate", "842")
+    private val path = Regex("^/(data/adb/zram-swap-manager/swap|data/local/tmp/zram-swap-manager)/[^/]+$")
+    fun validate(request: SwapControlRequest): String? = when {
+        request.algorithm !in algorithms -> "Неподдерживаемый алгоритм"
+        request.zramSizeMiB !in 256..8192 -> "Размер ZRAM должен быть 256..8192 MiB"
+        request.swapSizeMiB !in 128..8192 -> "Размер disk swap должен быть 128..8192 MiB"
+        !path.matches(request.swapPath) || request.swapPath.contains("..") || request.swapPath.any { it == ' ' || it == ';' || it == '|' || it == '&' || it == '`' || it == '$' } -> "Путь swapfile разрешён только в module-owned каталогах"
+        request.swapPriority !in -32768..32767 -> "Приоритет должен быть -32768..32767"
+        else -> null
+    }
 }
 
 class DemoSource(private val assets: AssetManager) : StatusSource {
@@ -179,6 +194,33 @@ class RootEngineSource(
     override suspend fun benchmark(seconds: Int): EngineCommandResult {
         val bounded = seconds.coerceIn(1, 10)
         return command("sh ${quote(enginePath())} benchmark $bounded", (bounded + 2L) * 1000L)
+    }
+
+    private fun controlCommand(name: String, request: SwapControlRequest): EngineCommandResult {
+        val error = SwapControlValidation.validate(request)
+        if (error != null) return EngineCommandResult(3, "", error, 0)
+        val args = "--algorithm ${quote(request.algorithm)} --zram-size-mib ${request.zramSizeMiB} " +
+            "--swap-path ${quote(request.swapPath)} --swap-size-mib ${request.swapSizeMiB} " +
+            "--swap-priority ${request.swapPriority}"
+        val confirmation = if (name == "apply") " --confirm APPLY" else ""
+        val timeout = if (name == "apply") 30_000L else timeoutMs
+        return runBlockingCommand("sh ${quote(enginePath())} $name $args$confirmation", timeout)
+    }
+
+    private fun runBlockingCommand(command: String, timeout: Long): EngineCommandResult {
+        val started = System.currentTimeMillis()
+        val r = runCatching { RootShell.exec(command, timeout) }.getOrNull()
+        val elapsed = System.currentTimeMillis() - started
+        return r?.let { EngineCommandResult(it.code, it.out, it.err, elapsed) }
+            ?: EngineCommandResult(-1, "", "timeout", elapsed)
+    }
+
+    override suspend fun plan(request: SwapControlRequest): EngineCommandResult = withContext(dispatcher) {
+        controlCommand("plan", request)
+    }
+
+    override suspend fun apply(request: SwapControlRequest): EngineCommandResult = withContext(dispatcher) {
+        controlCommand("apply", request)
     }
 
 }
