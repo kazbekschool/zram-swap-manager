@@ -2,6 +2,7 @@ package io.github.kazbekschool.zramswapmanager.data
 
 import android.content.res.AssetManager
 import com.topjohnwu.superuser.Shell
+import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -45,6 +46,34 @@ class DemoSource(private val assets: AssetManager) : StatusSource {
     }
 }
 
+/** Selects an absolute su path instead of relying on the app process PATH. */
+object RootShell {
+    private val candidates = listOf(
+        "/product/bin/su",
+        "/debug_ramdisk/su",
+        "/system/bin/su",
+        "/system/xbin/su",
+        "/sbin/su",
+        "/vendor/bin/su",
+    )
+
+    @Volatile
+    private var selected: String? = null
+    private var shell: Shell? = null
+
+    @Synchronized
+    fun configure(): String {
+        selected?.let { return it }
+        val path = candidates.firstOrNull { File(it).canExecute() } ?: "su"
+        shell = Shell.Builder.create().setTimeout(5).build(path)
+        selected = path
+        return path
+    }
+
+    fun exec(vararg commands: String): Shell.Result =
+        checkNotNull(shell).newJob().add(*commands).exec()
+}
+
 /**
  * Единственный канал связи с корнем: одна команда `sh <path> status`.
  * Таймауты — по spec (5 с). Висящий su-процесс переживёт timeout до своего
@@ -57,17 +86,24 @@ class RootEngineSource(
 ) : StatusSource {
 
     override suspend fun status(): SourceResult = withContext(dispatcher) {
+        val suPath = RootShell.configure()
         val uid = try {
-            withTimeoutOrNull(timeoutMs) { Shell.cmd("id -u").exec() }
+            withTimeoutOrNull(timeoutMs) { RootShell.exec("id -u") }
         } catch (e: Exception) {
             null
         }
-        if (uid == null) return@withContext SourceResult.IoFailed("Root-оболочка недоступна (timeout или Magisk отказал)")
-        if (uid.code != 0 || uid.out.firstOrNull()?.trim() != "0") return@withContext SourceResult.NoRoot
+        if (uid == null) {
+            return@withContext SourceResult.IoFailed(
+                "Root-оболочка недоступна через $suPath (timeout, ошибка запуска или Magisk отказал)",
+            )
+        }
+        if (uid.code != 0 || uid.out.none { it.trim() == "0" }) {
+            return@withContext SourceResult.NoRoot
+        }
 
         val path = enginePath()
         val exists = try {
-            withTimeoutOrNull(timeoutMs) { Shell.cmd("[ -f '$path' ] && echo yes || echo no").exec() }
+            withTimeoutOrNull(timeoutMs) { RootShell.exec("[ -f '$path' ] && echo yes || echo no") }
         } catch (e: Exception) {
             null
         } ?: return@withContext SourceResult.Timeout(path, timeoutMs)
@@ -75,7 +111,7 @@ class RootEngineSource(
 
         val t0 = System.currentTimeMillis()
         val exec = try {
-            withTimeoutOrNull(timeoutMs) { Shell.cmd("sh '$path' status").exec() }
+            withTimeoutOrNull(timeoutMs) { RootShell.exec("sh '$path' status") }
         } catch (e: Exception) {
             null
         } ?: return@withContext SourceResult.Timeout(path, timeoutMs)
