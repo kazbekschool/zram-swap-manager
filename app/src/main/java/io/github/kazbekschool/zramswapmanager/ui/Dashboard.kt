@@ -111,7 +111,12 @@ fun DashboardScreen() {
                 when (tab) {
                     0 -> OverviewPane(status, state.mode)
                     1 -> DetailsPane(status)
-                    else -> RawPane(status)
+                    else -> RawPane(
+                        status = status,
+                        onCopy = {
+                            status?.let { clipboard.setText(AnnotatedString(Parser.pretty(it))) }
+                        },
+                    )
                 }
             }
         }
@@ -380,7 +385,7 @@ private fun DetailsPane(status: EngineStatus?) {
 }
 
 @Composable
-private fun RawPane(status: EngineStatus?) {
+private fun RawPane(status: EngineStatus?, onCopy: () -> Unit) {
     if (status == null) {
         Text("Сырого JSON пока нет — переключись в рабочий режим и обнови.")
         return
@@ -389,12 +394,17 @@ private fun RawPane(status: EngineStatus?) {
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
     ) {
-        Text(
-            Parser.pretty(status),
-            Modifier.padding(12.dp),
-            style = MaterialTheme.typography.bodySmall,
-            fontFamily = FontFamily.Monospace,
-        )
+        VColumn {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onCopy) { Text("Копировать JSON") }
+            }
+            Text(
+                Parser.pretty(status),
+                Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+            )
+        }
     }
 }
 
