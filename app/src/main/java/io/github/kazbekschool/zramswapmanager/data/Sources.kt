@@ -7,7 +7,6 @@ import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 data class EngineCommandResult(val code: Int, val out: String, val err: String, val durationMs: Long)
 
@@ -98,6 +97,8 @@ object RootShell {
     fun exec(command: String, timeoutMs: Long): Result? {
         val path = selected ?: configure()
         val process = ProcessBuilder(path, "-c", command).start()
+        // Nothing is ever written to the root shell: close stdin right away so no tool in the chain can wait on it.
+        runCatching { process.outputStream.close() }
         val out = StringBuilder()
         val err = StringBuilder()
         val outThread = thread(start = true, name = "zsm-stdout") { process.inputStream.bufferedReader().useLines { it.forEach { line -> out.append(line).append('\n') } } }
@@ -118,12 +119,12 @@ object RootShell {
 
 /**
  * Единственный канал связи с корнем: одна команда `sh <path> status`.
- * Таймауты — по spec (5 с). Висящий su-процесс переживёт timeout до своего
+ * Таймаут 15 с на каждый шаг (su-старт + движок на загруженном телефоне). Висящий su-процесс переживёт timeout до своего
  * возврата (поток-жертва) — осознанное упрощение M3.
  */
 class RootEngineSource(
     private val enginePath: () -> String,
-    private val timeoutMs: Long = 5_000,
+    private val timeoutMs: Long = 15_000,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : StatusSource, EngineOperations {
 
@@ -136,16 +137,19 @@ class RootEngineSource(
                     (e.message ?: e::class.simpleName.orEmpty()),
             )
         }
-        val uid = try {
-            withTimeoutOrNull(timeoutMs) {
-                RootShell.exec("id -u; id; command -v su", timeoutMs)
-            }
+        var failure: String? = null
+        fun run(command: String): RootShell.Result? = try {
+            RootShell.exec(command, timeoutMs)
         } catch (e: Exception) {
+            failure = "${e::class.simpleName}: ${e.message}"
             null
         }
+
+        val uid = run("id -u; id; command -v su")
         if (uid == null) {
             return@withContext SourceResult.IoFailed(
-                "Root-оболочка недоступна через $suPath (timeout, ошибка запуска или Magisk отказал)",
+                failure?.let { "Не удалось выполнить команду через $suPath: $it" }
+                    ?: "Root-оболочка недоступна через $suPath (нет ответа за $timeoutMs мс: Magisk не выдал root или su завис)",
             )
         }
         if (uid.code != 0 || uid.out.lineSequence().none { it.trim() == "0" }) {
@@ -155,23 +159,15 @@ class RootEngineSource(
         }
 
         val path = enginePath()
-        val exists = try {
-            withTimeoutOrNull(timeoutMs) {
-                RootShell.exec("[ -f '$path' ] && echo yes || echo no", timeoutMs)
-            }
-        } catch (e: Exception) {
-            null
-        } ?: return@withContext SourceResult.Timeout(path, timeoutMs)
+        val exists = run("[ -f '$path' ] && echo yes || echo no")
+            ?: return@withContext failure?.let { SourceResult.IoFailed("Проверка движка не удалась: $it") }
+                ?: SourceResult.Timeout(path, timeoutMs)
         if (exists.out.trim() != "yes") return@withContext SourceResult.EngineMissing(path)
 
         val t0 = System.currentTimeMillis()
-        val exec = try {
-            withTimeoutOrNull(timeoutMs) {
-                RootShell.exec("sh '$path' status", timeoutMs)
-            }
-        } catch (e: Exception) {
-            null
-        } ?: return@withContext SourceResult.Timeout(path, timeoutMs)
+        val exec = run("sh '$path' status")
+            ?: return@withContext failure?.let { SourceResult.IoFailed("Запуск движка не удался: $it") }
+                ?: SourceResult.Timeout(path, timeoutMs)
         val dur = System.currentTimeMillis() - t0
 
         if (exec.code != 0) {

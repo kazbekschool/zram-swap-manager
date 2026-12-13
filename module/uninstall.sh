@@ -1,7 +1,4 @@
 #!/system/bin/sh
-if [ -f /data/adb/zram-swap-manager-apk.sha256 ]; then
-  pm uninstall io.github.kazbekschool.zramswapmanager >/data/adb/zram-swap-manager-pm-uninstall.log 2>&1
-  rm -f /data/adb/zram-swap-manager-apk.sha256
-fi
-rm -f /data/adb/zram-swap-manager-boot.log
-rm -f /data/adb/zram-swap-manager-pm-install.log /data/adb/zram-swap-manager-pm-uninstall.log
+# The priv-app lives inside the module overlay and disappears with it.
+rm -f /data/adb/zram-swap-manager-boot.log /data/adb/zram-swap-manager-cleanup.log
+rm -f /data/adb/zram-swap-manager-apk.sha256 /data/adb/zram-swap-manager-pm-install.log /data/adb/zram-swap-manager-pm-uninstall.log

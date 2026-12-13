@@ -30,17 +30,36 @@ jobs:
             chmod +x gradlew
           fi
 
+      - name: Check app, module and engine versions are in sync
+        run: |
+          M=$(sed -n 's/^version=v//p' module/module.prop)
+          E=$(sed -n 's/^VERSION="\(.*\)"/\1/p' module/zswapmgr)
+          A=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
+          echo "module=$M engine=$E app=$A"
+          [ -n "$M" ] && [ "$M" = "$E" ] && [ "$M" = "$A" ]
+
+      - name: Validate engine (version and status JSON)
+        run: |
+          sh module/zswapmgr version | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d["name"]=="zswapmgr", d'
+          sh module/zswapmgr status | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d["engine"]["name"]=="zswapmgr", d'
+          for f in module/customize.sh module/service.sh module/uninstall.sh module/zswapmgr; do sh -n "$f"; done
+
       - name: Build
         run: ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace
 
-      - name: Bundle APK into Magisk module
-        run: cp app/build/outputs/apk/debug/app-debug.apk module/ZramSwapManager.apk
+      - name: Bundle APK into Magisk module (systemless priv-app)
+        run: |
+          mkdir -p module/system/priv-app/ZramSwapManager
+          cp app/build/outputs/apk/debug/app-debug.apk module/system/priv-app/ZramSwapManager/ZramSwapManager.apk
 
       - name: Package Magisk module
         run: |
           VERSION=$(sed -n 's/^version=//p' module/module.prop | sed 's/^v//')
           ZIP="ZramSwapManager-v${VERSION}.zip"
+          chmod 0755 module/zswapmgr module/*.sh
           (cd module && zip -r "../${ZIP}" . -x '.*')
+          unzip -l "${ZIP}" | grep -q 'system/priv-app/ZramSwapManager/ZramSwapManager.apk' || { echo "priv-app APK missing from zip"; exit 1; }
+          unzip -l "${ZIP}" | grep -E 'module.prop|customize.sh|service.sh|zswapmgr'
           echo "ZIP=${ZIP}" >> "$GITHUB_ENV"
 
       - uses: softprops/action-gh-release@v2

@@ -1,27 +1,33 @@
 #!/system/bin/sh
-# Runs once at install time ( Magisk recovery shell ). M3: verification only, no runtime changes.
+# Runs once at install time (Magisk installer). The control app is NOT installed
+# with `pm install` any more: it ships inside the module as a systemless
+# priv-app (system/priv-app/ZramSwapManager), so Package Manager is not needed.
 SKIPUNZIP=0
 
 if [ "$ARCH" = "x86" ] || [ "$ARCH" = "x86_64" ]; then
   abort "ZRAM Swap Manager supports ARM devices only."
 fi
 
-ui_print "- ZRAM Swap Manager v0.1.0-M5.4.1 (validated ZRAM/swap control)"
+ui_print "- ZRAM Swap Manager v0.1.0-M5.5 (control app as system priv-app)"
 
-# The zip should carry exec bits already; re-assert them just in case.
-chmod 0750 "$MODPATH/zswapmgr" "$MODPATH/service.sh" "$MODPATH/uninstall.sh" "$MODPATH/customize.sh"
-chown -R root:root "$MODPATH"
+PKG=io.github.kazbekschool.zramswapmanager
+APK_DIR="$MODPATH/system/priv-app/ZramSwapManager"
+[ -f "$APK_DIR/ZramSwapManager.apk" ] || abort "Bundled APK is missing: system/priv-app/ZramSwapManager/ZramSwapManager.apk"
 
-# Best-effort immediate APK install. Package Manager may not be ready in the
-# installer context, so service.sh repeats the version/hash check after boot.
-APK="$MODPATH/ZramSwapManager.apk"
-APK_LOG=/data/adb/zram-swap-manager-pm-install.log
-if [ -f "$APK" ] && command -v pm >/dev/null 2>&1; then
-  mkdir -p /data/adb 2>/dev/null || true
-  {
-    echo "=== immediate APK install $(date) ==="
-    pm install -r --user 0 "$APK" || pm install -r -d --user 0 "$APK"
-  } >"$APK_LOG" 2>&1 || ui_print "- APK install deferred; service.sh will retry after boot"
+set_perm_recursive "$MODPATH/system" 0 0 0755 0644
+chmod 0750 "$MODPATH/zswapmgr" "$MODPATH/service.sh" "$MODPATH/uninstall.sh" 2>/dev/null
+chown -R root:root "$MODPATH" 2>/dev/null
+
+# A copy installed earlier with `pm install` (/data/app) would shadow or clash
+# with the priv-app (different signature or version). Remove it if we can; if
+# Package Manager is unavailable in this context, service.sh retries after boot.
+if command -v pm >/dev/null 2>&1; then
+  case "$(pm path "$PKG" 2>/dev/null | head -n 1)" in
+    package:/data/app/*)
+      ui_print "- Removing the old user-installed copy of the app"
+      pm uninstall "$PKG" >/dev/null 2>&1 && ui_print "  done" || ui_print "  not removed now; will retry after boot"
+      ;;
+  esac
 fi
 
 # Self-test: engine must print valid JSON with `version`.
@@ -30,3 +36,5 @@ case "$OUT" in
   *'"name":"zswapmgr"'*) ui_print "- Engine self-test OK" ;;
   *) abort "Engine self-test failed: $OUT" ;;
 esac
+
+ui_print "- Reboot to activate the system app."

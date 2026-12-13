@@ -1,7 +1,7 @@
 #!/system/bin/sh
-# zswapmgr v0.1.0-M5.4.1 — fast status plus explicit, validated ZRAM/disk-swap control.
+# zswapmgr v0.1.0-M5.5 — fast status plus explicit, validated ZRAM/disk-swap control.
 SCHEMA=2
-VERSION="0.1.0-M5.4.1"
+VERSION="0.1.0-M5.5"
 ENGINE_DIR=/data/adb/zram-swap-manager
 BACKUP_DIR=$ENGINE_DIR/backups
 WARN=""
@@ -76,16 +76,71 @@ if [ "$CMD" = plan ] || [ "$CMD" = apply ]; then
   [ "$CMD" = plan ] || [ "$CONFIRM" = APPLY ] || fail "apply requires exact confirmation: --confirm APPLY" 3
 fi
 
+# `version` is the cheapest possible call: answer before sampling anything.
+if [ "$CMD" = version ]; then
+  printf '{"schema":%s,"name":"zswapmgr","version":"%s","readOnly":false,"protocol":"status|preflight|plan|benchmark|snapshot|apply"}\n' "$SCHEMA" "$VERSION"
+  exit 0
+fi
+
 HEAVY=false; case "$CMD" in preflight|plan|apply) HEAVY=true;; esac
-TS=$(num_or "$(date +%s 2>/dev/null)" 0); UP=$(num_or "$(cut -d. -f1 /proc/uptime 2>/dev/null)" 0)
-MT=$(num_or "$(mem MemTotal)" 0); MF=$(num_or "$(mem MemFree)" 0); MA=$(num_or "$(mem MemAvailable)" 0); MB=$(num_or "$(mem Buffers)" 0); MC=$(num_or "$(mem Cached)" 0); MD=$(num_or "$(mem Dirty)" 0)
-[ ! -r /proc/meminfo ] && warn "/proc/meminfo not readable"
-MODEL=$(str "$(getprop ro.product.model 2>/dev/null)"); BOARD=$(str "$(getprop ro.product.board 2>/dev/null)"); SDK=$(num_or "$(getprop ro.build.version.sdk 2>/dev/null)" 0); KERNEL=$(str "$(uname -r 2>/dev/null)"); MG=$(magisk -v 2>/dev/null | head -n1); [ -z "$MG" ] && [ -d /data/adb/magisk ] && MG="detected(no-cli)"; MG=$(str "$MG")
+# Fork-free sampling. The UI polls this engine through `su -c`; each fork costs
+# 10-80 ms on a loaded phone, and the old version needed ~100 of them per call.
+NL='
+'
+sstr() { case "$1" in *[\"\\]*|*"$NL"*) R=$(str "$1");; *) R=$1;; esac; }
+nnum() { case "$1" in ''|*[!0-9]*) R=$2;; *) R=$1;; esac; }
+nint() { case "${1#-}" in ''|*[!0-9]*) R=$2;; *) R=$1;; esac; }
+rd1() { R=""; [ -r "$1" ] && { read -r R; } < "$1" 2>/dev/null; return 0; }
+bool() { if [ -r "$1" ]; then R=true; else R=false; fi; }
+nnum "$(date +%s 2>/dev/null)" 0; TS=$R
+rd1 /proc/uptime; UPR=${R%% *}; nnum "${UPR%%.*}" 0; UP=$R
+MT=0; MF=0; MA=0; MB=0; MC=0; MD=0
+if [ -r /proc/meminfo ]; then
+  while read -r k v _; do
+    case "$k" in MemTotal:) nnum "$v" 0; MT=$R;; MemFree:) nnum "$v" 0; MF=$R;; MemAvailable:) nnum "$v" 0; MA=$R;; Buffers:) nnum "$v" 0; MB=$R;; Cached:) nnum "$v" 0; MC=$R;; Dirty:) nnum "$v" 0; MD=$R;; esac
+  done < /proc/meminfo
+else
+  warn "/proc/meminfo not readable"
+fi
+sstr "$(getprop ro.product.model 2>/dev/null)"; MODEL=$R
+sstr "$(getprop ro.product.board 2>/dev/null)"; BOARD=$R
+nnum "$(getprop ro.build.version.sdk 2>/dev/null)" 0; SDK=$R
+R=$(uname -r 2>/dev/null); sstr "$R"; KERNEL=$R
+if command -v timeout >/dev/null 2>&1; then MG=$(timeout 3 magisk -v 2>/dev/null); else MG=$(magisk -v 2>/dev/null); fi
+MG=${MG%%"$NL"*}; [ -z "$MG" ] && [ -d /data/adb/magisk ] && MG="detected(no-cli)"; sstr "$MG"; MG=$R
 ROOT_OK=false; [ "$(id -u 2>/dev/null)" = 0 ] && ROOT_OK=true
-SWAPS=""; if [ -r /proc/swaps ]; then while read -r f t sz us pr; do [ "$f" = Filename ] || [ -z "$f" ] && continue; ITEM=$(printf '{"name":"%s","type":"%s","sizeKb":%s,"usedKb":%s,"priority":%s}' "$(str "$f")" "$(str "$t")" "$(num_or "$sz" 0)" "$(num_or "$us" 0)" "$(num_or "$pr" 0)"); [ -z "$SWAPS" ] && SWAPS="$ITEM" || SWAPS="$SWAPS,$ITEM"; done < /proc/swaps; else warn "/proc/swaps not readable"; fi
+SWAPS=""
+if [ -r /proc/swaps ]; then
+  while read -r f t sz us pr; do
+    { [ "$f" = Filename ] || [ -z "$f" ]; } && continue
+    sstr "$f"; I1=$R; sstr "$t"; I2=$R; nnum "$sz" 0; I3=$R; nnum "$us" 0; I4=$R; nint "$pr" 0; I5=$R
+    ITEM="{\"name\":\"$I1\",\"type\":\"$I2\",\"sizeKb\":$I3,\"usedKb\":$I4,\"priority\":$I5}"
+    if [ -z "$SWAPS" ]; then SWAPS=$ITEM; else SWAPS="$SWAPS,$ITEM"; fi
+  done < /proc/swaps
+else
+  warn "/proc/swaps not readable"
+fi
 ZDEV=""; [ -e /sys/block/zram0 ] && ZDEV=/sys/block/zram0; if [ -z "$ZDEV" ]; then for d in /sys/block/*zram*; do [ -r "$d/mm_stat" ] && { ZDEV="$d"; break; }; done; fi
 ZPRESENT=false; ZORIG=0; ZCOMP=0; ZUSEDTOTAL=0; ZLIM=0; ZUSEDMAX=0; ZSAME=0; ZPC=0; ZHP=0; ZHPS=0; ZDISK=0; ZBACK=none; ZPRIO=0; ZIOA=false; ZALGO=unknown; ZALGS=""; COMP_RAW=""
-if [ -n "$ZDEV" ] && [ -r "$ZDEV/mm_stat" ]; then ZPRESENT=true; set -- $(cat "$ZDEV/mm_stat" 2>/dev/null); ZORIG=$(num_or "$1" 0); ZCOMP=$(num_or "$2" 0); ZUSEDTOTAL=$(num_or "$3" 0); ZLIM=$(num_or "$4" 0); ZUSEDMAX=$(num_or "$5" 0); ZSAME=$(num_or "$6" 0); ZPC=$(num_or "$7" 0); ZHP=$(num_or "$8" 0); ZHPS=$(num_or "$9" 0); ZDISK=$(num_or "$(cat "$ZDEV/disksize" 2>/dev/null)" 0); ZBACK=$(str "$(cat "$ZDEV/backing_dev" 2>/dev/null)"); [ -z "$ZBACK" ] && ZBACK=none; ZPRIO=$(num_or "$(cat "$ZDEV/priority" 2>/dev/null)" 0); [ "$(cat "$ZDEV/io_active" 2>/dev/null)" = 1 ] && ZIOA=true; COMP_RAW=$(cat "$ZDEV/comp_algorithm" 2>/dev/null); for A in $COMP_RAW; do case "$A" in \[*\]) ZALGO=$(str "${A#\[}"); ZALGO=$(str "${ZALGO%\]}"); A=${A#\[}; A=${A%\]};; esac; [ -z "$ZALGS" ] && ZALGS="\"$(str "$A")\"" || ZALGS="$ZALGS,\"$(str "$A")\""; done; else warn "no zram block device found in /sys/block"; fi
+if [ -n "$ZDEV" ] && [ -r "$ZDEV/mm_stat" ]; then
+  ZPRESENT=true
+  { read -r a1 a2 a3 a4 a5 a6 a7 a8 a9 _; } < "$ZDEV/mm_stat" 2>/dev/null
+  nnum "$a1" 0; ZORIG=$R; nnum "$a2" 0; ZCOMP=$R; nnum "$a3" 0; ZUSEDTOTAL=$R; nnum "$a4" 0; ZLIM=$R; nnum "$a5" 0; ZUSEDMAX=$R
+  nnum "$a6" 0; ZSAME=$R; nnum "$a7" 0; ZPC=$R; nnum "$a8" 0; ZHP=$R; nnum "$a9" 0; ZHPS=$R
+  rd1 "$ZDEV/disksize"; nnum "$R" 0; ZDISK=$R
+  rd1 "$ZDEV/backing_dev"; sstr "$R"; ZBACK=$R; [ -z "$ZBACK" ] && ZBACK=none
+  rd1 "$ZDEV/priority"; nint "$R" 0; ZPRIO=$R
+  rd1 "$ZDEV/io_active"; [ "$R" = 1 ] && ZIOA=true
+  rd1 "$ZDEV/comp_algorithm"; COMP_RAW=$R
+  set -f
+  for A in $COMP_RAW; do
+    case "$A" in \[*\]) A=${A#\[}; A=${A%\]}; sstr "$A"; ZALGO=$R;; esac
+    sstr "$A"; if [ -z "$ZALGS" ]; then ZALGS="\"$R\""; else ZALGS="$ZALGS,\"$R\""; fi
+  done
+  set +f
+else
+  warn "no zram block device found in /sys/block"
+fi
 alg_supported() { for A in $COMP_RAW; do A=${A#\[}; A=${A%\]}; [ "$A" = "$1" ] && return 0; done; return 1; }
 TOOL_JSON=""; SELINUX=unknown; SELINUX_SOURCE=""; FS_JSON=""; MOUNT_JSON=""; ZFIELDS=""
 if [ "$HEAVY" = true ]; then
@@ -96,15 +151,27 @@ if [ "$HEAVY" = true ]; then
   if [ -n "$ZDEV" ]; then for n in comp_algorithm disksize backing_dev back_writeback writeback_limit_enable writeback_limit writeback_pages idle recomp_algorithm; do file="$ZDEV/$n"; ex=false; rd=false; wr=false; [ -e "$file" ] && ex=true; [ -r "$file" ] && rd=true; [ -w "$file" ] && wr=true; item=$(printf '"%s":{"exists":%s,"readable":%s,"writable":%s}' "$(str "$n")" "$ex" "$rd" "$wr"); [ -z "$ZFIELDS" ] && ZFIELDS="$item" || ZFIELDS="$ZFIELDS,$item"; done; fi
 fi
 case "$SELINUX" in Enforcing|enforcing) SEBOOL=true;; *) SEBOOL=false;; esac
-PREFLIGHT=$(printf '"selinux":{"enforcing":%s,"state":"%s","source":"%s"},"tools":{%s},"filesystems":{%s},"mountinfoReadable":%s,"mounts":[%s],"zramNodes":[{"path":"%s","present":%s,"fields":{%s}}],"safeForApply":%s,"notes":["apply never enables writeback automatically"]' "$SEBOOL" "$(str "$SELINUX")" "$(str "$SELINUX_SOURCE")" "$TOOL_JSON" "$FS_JSON" "$([ -r /proc/self/mountinfo ] && echo true || echo false)" "$MOUNT_JSON" "$(str "$ZDEV")" "$ZPRESENT" "$ZFIELDS" "$ROOT_OK")
-CAPABILITIES="\"root\":$ROOT_OK,\"procConfig\":$([ -r /proc/config.gz ] && echo true || echo false),\"meminfo\":$([ -r /proc/meminfo ] && echo true || echo false),\"swapinfo\":$([ -r /proc/swaps ] && echo true || echo false),\"zramNode\":$ZPRESENT,\"engine\":true,\"preflight\":true,\"selinuxEnforcing\":$SEBOOL"
-status_json() { printf '{"schema":%s,"engine":{"name":"zswapmgr","version":"%s","readOnly":false},"ts":%s,"uptimeS":%s,' "$SCHEMA" "$VERSION" "$TS" "$UP"; printf '"device":{"model":"%s","board":"%s","androidSdk":%s,"kernel":"%s","magisk":"%s"},' "$MODEL" "$BOARD" "$SDK" "$KERNEL" "$MG"; printf '"ram":{"totalKb":%s,"freeKb":%s,"availableKb":%s,"buffersKb":%s,"cachedKb":%s,"dirtyKb":%s},' "$MT" "$MF" "$MA" "$MB" "$MC" "$MD"; printf '"zram":{"present":%s,"diskSizeBytes":%s,"backingDev":"%s","priority":%s,"ioActive":%s,"compression":{"current":"%s","supported":[%s]},"mmStat":{"origData":%s,"compData":%s,"memUsedTotal":%s,"memLimit":%s,"memUsedMax":%s,"samePages":%s,"pagesCompacted":%s,"hugePages":%s,"hugePagesSince":%s}},' "$ZPRESENT" "$ZDISK" "$ZBACK" "$ZPRIO" "$ZIOA" "$ZALGO" "$ZALGS" "$ZORIG" "$ZCOMP" "$ZUSEDTOTAL" "$ZLIM" "$ZUSEDMAX" "$ZSAME" "$ZPC" "$ZHP" "$ZHPS"; printf '"swaps":[%s],"sysctls":{"vm.swappiness":"%s","vm.vfs_cache_pressure":"%s","vm.watermark_scale_factor":"%s"},' "$SWAPS" "$(str "$(cat /proc/sys/vm/swappiness 2>/dev/null)")" "$(str "$(cat /proc/sys/vm/vfs_cache_pressure 2>/dev/null)")" "$(str "$(cat /proc/sys/vm/watermark_scale_factor 2>/dev/null)")"; printf '"kernelFeatures":{"zram":%s,"zramWriteback":%s,"zstd":%s},"capabilities":{%s},"preflight":{%s},"warnings":[%s],"raw":{"scriptVersion":"%s","shell":"%s"}}\n' "$ZPRESENT" "$([ -e "$ZDEV/back_writeback" ] && echo true || echo false)" "$([ -r /proc/crypto ] && grep -q zstd /proc/crypto 2>/dev/null && echo true || echo false)" "$CAPABILITIES" "${PREFLIGHT:-}" "$WARN" "$VERSION" "$(str "$(basename "$(readlink /proc/$$/exe 2>/dev/null || echo sh)")")"; }
+sstr "$SELINUX"; P1=$R; sstr "$SELINUX_SOURCE"; P2=$R; sstr "$ZDEV"; P3=$R; bool /proc/self/mountinfo; P4=$R
+PREFLIGHT="\"selinux\":{\"enforcing\":$SEBOOL,\"state\":\"$P1\",\"source\":\"$P2\"},\"tools\":{$TOOL_JSON},\"filesystems\":{$FS_JSON},\"mountinfoReadable\":$P4,\"mounts\":[$MOUNT_JSON],\"zramNodes\":[{\"path\":\"$P3\",\"present\":$ZPRESENT,\"fields\":{$ZFIELDS}}],\"safeForApply\":$ROOT_OK,\"notes\":[\"apply never enables writeback automatically\"]"
+bool /proc/config.gz; C1=$R; bool /proc/meminfo; C2=$R; bool /proc/swaps; C3=$R
+CAPABILITIES="\"root\":$ROOT_OK,\"procConfig\":$C1,\"meminfo\":$C2,\"swapinfo\":$C3,\"zramNode\":$ZPRESENT,\"engine\":true,\"preflight\":true,\"selinuxEnforcing\":$SEBOOL"
+SW1=""; SW2=""; SW3=""; KWB=false; KZSTD=false; SHN=sh
+case "$CMD" in status|snapshot|apply)
+  # sysctl files must be read with cat: a shell `read` fetches them byte by byte and truncates the value
+  sstr "$(cat /proc/sys/vm/swappiness 2>/dev/null)"; SW1=$R
+  sstr "$(cat /proc/sys/vm/vfs_cache_pressure 2>/dev/null)"; SW2=$R
+  sstr "$(cat /proc/sys/vm/watermark_scale_factor 2>/dev/null)"; SW3=$R
+  [ -n "$ZDEV" ] && [ -e "$ZDEV/back_writeback" ] && KWB=true
+  [ -r /proc/crypto ] && grep -q zstd /proc/crypto 2>/dev/null && KZSTD=true
+  SHEXE=$(readlink /proc/$$/exe 2>/dev/null); SHN=${SHEXE##*/}; [ -n "$SHN" ] || SHN=sh; sstr "$SHN"; SHN=$R
+;; esac
+status_json() { printf '{"schema":%s,"engine":{"name":"zswapmgr","version":"%s","readOnly":false},"ts":%s,"uptimeS":%s,' "$SCHEMA" "$VERSION" "$TS" "$UP"; printf '"device":{"model":"%s","board":"%s","androidSdk":%s,"kernel":"%s","magisk":"%s"},' "$MODEL" "$BOARD" "$SDK" "$KERNEL" "$MG"; printf '"ram":{"totalKb":%s,"freeKb":%s,"availableKb":%s,"buffersKb":%s,"cachedKb":%s,"dirtyKb":%s},' "$MT" "$MF" "$MA" "$MB" "$MC" "$MD"; printf '"zram":{"present":%s,"diskSizeBytes":%s,"backingDev":"%s","priority":%s,"ioActive":%s,"compression":{"current":"%s","supported":[%s]},"mmStat":{"origData":%s,"compData":%s,"memUsedTotal":%s,"memLimit":%s,"memUsedMax":%s,"samePages":%s,"pagesCompacted":%s,"hugePages":%s,"hugePagesSince":%s}},' "$ZPRESENT" "$ZDISK" "$ZBACK" "$ZPRIO" "$ZIOA" "$ZALGO" "$ZALGS" "$ZORIG" "$ZCOMP" "$ZUSEDTOTAL" "$ZLIM" "$ZUSEDMAX" "$ZSAME" "$ZPC" "$ZHP" "$ZHPS"; printf '"swaps":[%s],"sysctls":{"vm.swappiness":"%s","vm.vfs_cache_pressure":"%s","vm.watermark_scale_factor":"%s"},' "$SWAPS" "$SW1" "$SW2" "$SW3"; printf '"kernelFeatures":{"zram":%s,"zramWriteback":%s,"zstd":%s},"capabilities":{%s},"preflight":{%s},"warnings":[%s],"raw":{"scriptVersion":"%s","shell":"%s"}}\n' "$ZPRESENT" "$KWB" "$KZSTD" "$CAPABILITIES" "${PREFLIGHT:-}" "$WARN" "$VERSION" "$SHN"; }
 
 plan_json() { active=false; echo "$SWAPS" | grep -q '"name":"/dev/zram' && active=true; printf '{"schema":%s,"engine":"%s","command":"%s","valid":true,"applySupported":true,"requiresConfirmation":"APPLY","plan":{"algorithm":"%s","zramSizeMiB":%s,"swapPath":"%s","swapSizeMiB":%s,"swapPriority":%s,"actions":["verify root, memory headroom and allowed filesystem","create/recreate disk swap and enable it as the temporary receiver","swapoff active zram only after disk swap is active","reset zram, set algorithm/disksize and swapon zram","keep writeback disabled automatically"],"activeZram":%s,"writeback":"not enabled automatically","priorityNote":"larger numeric priority is higher; use a lower value for disk fallback"}}\n' "$SCHEMA" "$VERSION" "$CMD" "$(str "$ALG")" "$ZMIB" "$(str "$SWAPPATH")" "$SMIB" "$SPRIO" "$active"; }
 
 case "$CMD" in
   version) printf '{"schema":%s,"name":"zswapmgr","version":"%s","readOnly":false,"protocol":"status|preflight|plan|benchmark|snapshot|apply"}\n' "$SCHEMA" "$VERSION";;
-  status) status_json; log_event status "result=ok";;
+  status) status_json;;
   preflight) printf '{"schema":%s,"engine":"%s","command":"preflight","readOnly":false,"preflight":{%s}}\n' "$SCHEMA" "$VERSION" "$PREFLIGHT"; log_event plan "preflight result=ok";;
   plan) plan_json; log_event plan "result=ok";;
   benchmark) SEC=$BENCH_ARG; case "$SEC" in ''|*[!0-9]*) SEC=3;; esac; [ "$SEC" -lt 1 ] && SEC=1; [ "$SEC" -gt 10 ] && SEC=10; START=$(num_or "$(date +%s 2>/dev/null)" 0); count=0; while :; do cat /proc/meminfo >/dev/null 2>&1; [ -r "$ZDEV/mm_stat" ] && cat "$ZDEV/mm_stat" >/dev/null 2>&1; count=$((count+1)); NOW=$(num_or "$(date +%s 2>/dev/null)" 0); [ $((NOW-START)) -ge "$SEC" ] && break; done; END=$(num_or "$(date +%s 2>/dev/null)" "$START"); printf '{"schema":%s,"engine":"%s","command":"benchmark","readOnly":true,"requestedSeconds":%s,"elapsedSeconds":%s,"iterations":%s,"zramReadOnly":true,"bounded":true}\n' "$SCHEMA" "$VERSION" "$SEC" "$((END-START))" "$count"; log_event benchmark "result=ok seconds=$SEC";;
