@@ -1,7 +1,7 @@
 #!/system/bin/sh
-# zswapmgr v0.1.0-M5.5 — fast status plus explicit, validated ZRAM/disk-swap control.
+# zswapmgr v0.1.0-M5.6 — fast status plus explicit, validated ZRAM/disk-swap control.
 SCHEMA=2
-VERSION="0.1.0-M5.5"
+VERSION="0.1.0-M5.6"
 ENGINE_DIR=/data/adb/zram-swap-manager
 BACKUP_DIR=$ENGINE_DIR/backups
 WARN=""
@@ -21,10 +21,31 @@ valid_swap_path() {
   [ "${1##*/}" != "" ]
 }
 snapshot_allowed() { case "$1" in /data/adb/zram-swap-manager/snapshots/*.json|/sdcard/Download/ZramSwapManager/*.json|/storage/emulated/0/Download/ZramSwapManager/*.json) return 0;; *) return 1;; esac; }
-LOG_PRIMARY=/storage/emulated/0/ZRAM_and_SWAP_project.log
-LOG_FALLBACK=$ENGINE_DIR/ZRAM_and_SWAP_project.log
+LOG_NAME=ZRAM_and_SWAP_project.log
+DEFAULT_LOG_DIR=/storage/emulated/0
+DEFAULT_LOG_PRIMARY=$DEFAULT_LOG_DIR/$LOG_NAME
+LOG_PRIMARY=$DEFAULT_LOG_PRIMARY
+LOG_FALLBACK=$ENGINE_DIR/$LOG_NAME
+LOGDIR_CONF=$ENGINE_DIR/logdir.conf
+# Log directory: only shared storage or the module-owned directory; no shell metacharacters.
+valid_log_dir() {
+  case "$1" in
+    /storage/emulated/0|/storage/emulated/0/*|/sdcard|/sdcard/*|/data/media/0|/data/media/0/*|/data/adb/zram-swap-manager|/data/adb/zram-swap-manager/*) ;;
+    *) return 1;;
+  esac
+  case "$1" in *..*|*\;*|*\|*|*\&*|*\`*|*\$*|*\"*|*\'*|*\\*|*\<*|*\>*|*\**|*\?*) return 1;; esac
+  return 0
+}
+# Sets LOG_PRIMARY from the user-chosen directory (if configured and valid) and returns 0 when custom.
+load_logdir() {
+  LD_CUR=""; LOG_PRIMARY=$DEFAULT_LOG_PRIMARY
+  [ -r "$LOGDIR_CONF" ] && { read -r LD_CUR; } < "$LOGDIR_CONF" 2>/dev/null
+  if [ -n "$LD_CUR" ] && valid_log_dir "$LD_CUR"; then LOG_PRIMARY="$LD_CUR/$LOG_NAME"; return 0; fi
+  LD_CUR=""; return 1
+}
 log_event() {
   event=$1; shift
+  load_logdir && { mkdir -p "$LD_CUR" 2>/dev/null || true; }
   case "$event" in status|root_mode|plan|apply|snapshot|benchmark|module_startup|module_update|error|test_mark) ;; *) return 2;; esac
   msg=$(printf '%s' "${1:-}" | tr '\r\n' '  ' | sed 's/[[:cntrl:]]//g' | cut -c1-240)
   target=""
@@ -37,7 +58,7 @@ log_event() {
 [ "$1" = log ] && { shift; [ "$#" -ge 1 ] || fail "log requires event" 2; log_event "$@"; exit 0; }
 
 CMD=${1:-status}; shift 2>/dev/null || true
-case "$CMD" in version|status|json|preflight|plan|benchmark|snapshot|apply) ;; *) fail "usage: zswapmgr status|preflight|plan|benchmark [seconds]|snapshot <path>|plan --algorithm <alg> --zram-size-mib <n> --swap-path <path> --swap-size-mib <n> --swap-priority <n>|apply ... --confirm APPLY" 2;; esac
+case "$CMD" in version|status|json|preflight|plan|benchmark|snapshot|apply|logdir) ;; *) fail "usage: zswapmgr status|preflight|plan|benchmark [seconds]|snapshot <path>|plan --algorithm <alg> --zram-size-mib <n> --swap-path <path> --swap-size-mib <n> --swap-priority <n>|apply ... --confirm APPLY" 2;; esac
 [ "$CMD" = json ] && CMD=status
 
 BENCH_ARG="3"
@@ -46,6 +67,14 @@ if [ "$CMD" = benchmark ]; then
   [ "$#" -le 1 ] || fail "benchmark accepts at most one seconds argument" 2
   [ "$#" -eq 0 ] || BENCH_ARG=$1
   shift 2>/dev/null || true
+elif [ "$CMD" = logdir ]; then
+  LD_ACTION=${1:-get}; LD_ARG=""
+  [ "$#" -ge 1 ] && shift
+  case "$LD_ACTION" in
+    get) [ "$#" -eq 0 ] || fail "logdir get takes no arguments" 2;;
+    set) [ "$#" -eq 1 ] || fail "logdir set requires exactly one path (or the word default)" 2; LD_ARG=$1; shift;;
+    *) fail "usage: zswapmgr logdir get | logdir set <dir|default>" 2;;
+  esac
 elif [ "$CMD" = snapshot ]; then
   [ "$#" -eq 1 ] || fail "snapshot requires exactly one path" 2
   SNAPSHOT_ARG=$1
@@ -79,6 +108,32 @@ fi
 # `version` is the cheapest possible call: answer before sampling anything.
 if [ "$CMD" = version ]; then
   printf '{"schema":%s,"name":"zswapmgr","version":"%s","readOnly":false,"protocol":"status|preflight|plan|benchmark|snapshot|apply"}\n' "$SCHEMA" "$VERSION"
+  exit 0
+fi
+
+if [ "$CMD" = logdir ]; then
+  load_logdir && LD_DEFAULT=false || LD_DEFAULT=true
+  if [ "$LD_ACTION" = get ]; then
+    printf '{"schema":%s,"command":"logdir","action":"get","logDir":"%s","logFile":"%s","isDefault":%s,"fileExists":%s}\n' "$SCHEMA" "${LOG_PRIMARY%/*}" "$LOG_PRIMARY" "$LD_DEFAULT" "$([ -f "$LOG_PRIMARY" ] && echo true || echo false)"
+    exit 0
+  fi
+  OLD_PRIMARY=$LOG_PRIMARY
+  if [ "$LD_ARG" = default ]; then NEWDIR=$DEFAULT_LOG_DIR; else NEWDIR=${LD_ARG%/}; fi
+  [ -n "$NEWDIR" ] && valid_log_dir "$NEWDIR" || fail "log directory rejected; allowed: /storage/emulated/0/..., /sdcard/..., /data/media/0/..., /data/adb/zram-swap-manager/..." 3
+  mkdir -p "$NEWDIR" 2>/dev/null || fail "cannot create log directory $NEWDIR" 3
+  [ -w "$NEWDIR" ] || fail "log directory is not writable: $NEWDIR" 3
+  NEWF=$NEWDIR/$LOG_NAME
+  OLDF=""; for c in "$OLD_PRIMARY" "$LOG_FALLBACK"; do if [ -f "$c" ] && [ "$c" != "$NEWF" ]; then OLDF=$c; break; fi; done
+  COPIED=false; NOTE=none
+  if [ -n "$OLDF" ]; then
+    if [ -e "$NEWF" ]; then NOTE=target-exists-not-overwritten
+    elif cp "$OLDF" "$NEWF" 2>/dev/null; then COPIED=true; chmod 0660 "$NEWF" 2>/dev/null || true
+    else NOTE=copy-failed; fi
+  fi
+  mkdir -p "$ENGINE_DIR" 2>/dev/null || fail "cannot create engine directory" 3
+  if [ "$LD_ARG" = default ]; then rm -f "$LOGDIR_CONF"; else printf '%s\n' "$NEWDIR" > "$LOGDIR_CONF" 2>/dev/null || fail "cannot save log directory setting" 3; fi
+  log_event module_update "log directory set to $NEWDIR (copied=$COPIED)"
+  printf '{"schema":%s,"command":"logdir","action":"set","logDir":"%s","logFile":"%s","isDefault":%s,"copied":%s,"copiedFrom":"%s","note":"%s"}\n' "$SCHEMA" "$NEWDIR" "$NEWF" "$([ "$LD_ARG" = default ] && echo true || echo false)" "$COPIED" "$OLDF" "$NOTE"
   exit 0
 fi
 

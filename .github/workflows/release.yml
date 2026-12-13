@@ -42,6 +42,7 @@ jobs:
         run: |
           sh module/zswapmgr version | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d["name"]=="zswapmgr", d'
           sh module/zswapmgr status | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d["engine"]["name"]=="zswapmgr", d'
+          sh module/zswapmgr logdir get | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d["command"]=="logdir" and d["isDefault"], d'
           for f in module/customize.sh module/service.sh module/uninstall.sh module/zswapmgr; do sh -n "$f"; done
 
       - name: Build

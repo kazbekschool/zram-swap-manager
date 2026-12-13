@@ -4,7 +4,7 @@ Magisk-модуль + Android-приложение для управления z
 Xiaomi Redmi Note 8 Pro (begonia, Android 14, ядро 4.14).
 Связанный проект: [miui-recents-magisk](https://github.com/kazbekschool/miui-recents-magisk).
 
-**Текущий милестоун — M5.5** (M5.4 + приложение как priv-app, быстрый движок, честные сообщения об ошибках). Помимо status/preflight, снимков и bounded benchmark, движок и APK реально управляют размером/алгоритмом ZRAM и дисковым swap-файлом. Каждый plan/apply проходит whitelist алгоритма, числовые лимиты и проверку module-owned пути; `apply` требует точное `--confirm APPLY`, делает JSON backup status и возвращает ненулевой код с понятной ошибкой при отказе kernel/SELinux. Перед изменением ZRAM проверяется запас `MemAvailable`, а дисковый swap сначала включается как временный приёмник страниц, затем ZRAM восстанавливается и включается снова. Сервис Magisk проверяет наличие, `versionName` и SHA-256 установленного APK, чтобы engine и приложение не рассинхронизировались. У APK **нет разрешения INTERNET** — данные не отправляются из устройства.
+**Текущий милестоун — M5.6** (M5.4 + приложение как priv-app, быстрый движок, честные сообщения об ошибках, автопоиск `su` для Magisk/KernelSU/APatch, настраиваемая папка логов с копированием). Помимо status/preflight, снимков и bounded benchmark, движок и APK реально управляют размером/алгоритмом ZRAM и дисковым swap-файлом. Каждый plan/apply проходит whitelist алгоритма, числовые лимиты и проверку module-owned пути; `apply` требует точное `--confirm APPLY`, делает JSON backup status и возвращает ненулевой код с понятной ошибкой при отказе kernel/SELinux. Перед изменением ZRAM проверяется запас `MemAvailable`, а дисковый swap сначала включается как временный приёмник страниц, затем ZRAM восстанавливается и включается снова. Сервис Magisk проверяет наличие, `versionName` и SHA-256 установленного APK, чтобы engine и приложение не рассинхронизировались. У APK **нет разрешения INTERNET** — данные не отправляются из устройства.
 
 ## Где взять
 
@@ -116,3 +116,13 @@ docs/           протокол движка, roadmap
 ### INSTALL_FAILED_UPDATE_INCOMPATIBLE
 
 Если Android показывает `INSTALL_FAILED_UPDATE_INCOMPATIBLE` после смены подписи, удалите старый APK приложения и перезагрузите устройство. После этого установите Magisk ZIP: `service.sh` установит APK заново. Не ослабляйте подпись и не устанавливайте APK вручную поверх приложения с другой подписью.
+
+
+## Папка логов (M5.6)
+
+В «Настройки → Снимок JSON / лог» можно задать папку для `ZRAM_and_SWAP_project.log`, например
+папку, которую синхронизирует Syncthing/FolderSync. Разрешены `/storage/emulated/0/…`, `/sdcard/…`,
+`/data/media/0/…` и `/data/adb/zram-swap-manager/…`. При смене папки текущий лог **копируется** в новую
+(если там уже есть файл, он не перезаписывается; старый файл остаётся на месте). Настройка хранится
+в `/data/adb/zram-swap-manager/logdir.conf`. Из консоли: `zswapmgr logdir get` и
+`zswapmgr logdir set <папка|default>`.

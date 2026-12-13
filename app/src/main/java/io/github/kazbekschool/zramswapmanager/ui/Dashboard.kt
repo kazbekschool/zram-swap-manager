@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
@@ -164,6 +165,8 @@ private fun SettingsPane(state: UiState, vm: DashboardVM, onApply: () -> Unit) {
     var swapPath by remember(state.swapPath) { mutableStateOf(state.swapPath) }
     var swapSize by remember(state.swapSizeMiB) { mutableStateOf(state.swapSizeMiB) }
     var priority by remember(state.swapPriority) { mutableStateOf(state.swapPriority) }
+    var logDirInput by remember(state.logDir) { mutableStateOf(state.logDir ?: "/storage/emulated/0") }
+    val clipboard = LocalClipboardManager.current
     val status = (state.result as? SourceResult.Ok)?.status
     val supported = status?.zram?.compression?.supported.orEmpty()
     SectionCard("Возможности и preflight", listOf(
@@ -173,7 +176,14 @@ private fun SettingsPane(state: UiState, vm: DashboardVM, onApply: () -> Unit) {
     ))
     Card(Modifier.fillMaxWidth()) { VColumn(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Снимок JSON / лог", style = MaterialTheme.typography.titleMedium)
-        Text("Лог событий: $PROJECT_LOG_PATH", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+        Text("Папка логов", style = MaterialTheme.typography.titleSmall)
+        Text("Файл: ${state.logFile ?: PROJECT_LOG_PATH}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+        OutlinedTextField(logDirInput, { logDirInput = it }, label = { Text("Папка для логов") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { vm.applyLogDir(logDirInput) }) { Text("Применить и скопировать лог") }
+            TextButton(onClick = { vm.applyLogDir("default") }) { Text("По умолчанию") }
+        }
+        Text("Можно указывать /storage/emulated/0/…, /sdcard/… или /data/adb/zram-swap-manager/…. Текущий лог копируется в новую папку; старый файл остаётся на месте.", style = MaterialTheme.typography.bodySmall)
         Text("Ограниченный append-log: только запуск, операции и результаты; stdout целиком не записывается.", style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { vm.writeTestMarker() }) { Text("Записать тестовую отметку") }
@@ -198,7 +208,10 @@ private fun SettingsPane(state: UiState, vm: DashboardVM, onApply: () -> Unit) {
         }
         state.plan?.let { Text(it, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
         Text("Apply требует точного подтверждения APPLY; writeback не включается автоматически.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        state.operationMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        state.operationMessage?.let { msg ->
+            SelectionContainer { Text(msg, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
+            TextButton(onClick = { clipboard.setText(AnnotatedString(msg)) }) { Text("Копировать сообщение") }
+        }
     } }
 }
 

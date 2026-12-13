@@ -2,6 +2,7 @@ package io.github.kazbekschool.zramswapmanager.data
 
 import android.content.res.AssetManager
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineDispatcher
@@ -30,11 +31,23 @@ interface EngineOperations {
     suspend fun benchmark(seconds: Int = 3): EngineCommandResult
     suspend fun plan(request: SwapControlRequest): EngineCommandResult
     suspend fun apply(request: SwapControlRequest): EngineCommandResult
+    suspend fun logDirGet(): EngineCommandResult
+    suspend fun logDirSet(path: String): EngineCommandResult
 }
 
 object SwapControlValidation {
     val algorithms = setOf("lzo", "lz4", "zstd", "deflate", "842")
     private val path = Regex("^/(data/adb/zram-swap-manager/swap|data/local/tmp/zram-swap-manager)/[^/]+$")
+    private val logDir = Regex("^(/storage/emulated/0|/sdcard|/data/media/0|/data/adb/zram-swap-manager)(/[^/\\\\\"'`\$;|&<>*?]+)*$")
+
+    /** "default" resets to /storage/emulated/0; otherwise only shared storage or the module-owned directory. */
+    fun validateLogDir(path: String): String? = when {
+        path == "default" -> null
+        path.contains("..") -> "Путь не должен содержать .."
+        !logDir.matches(path.trimEnd('/')) -> "Папка логов: только /storage/emulated/0/…, /sdcard/…, /data/media/0/… или /data/adb/zram-swap-manager/… без спецсимволов"
+        else -> null
+    }
+
     fun validate(request: SwapControlRequest): String? = when {
         request.algorithm !in algorithms -> "Неподдерживаемый алгоритм"
         request.zramSizeMiB !in 256..8192 -> "Размер ZRAM должен быть 256..8192 MiB"
@@ -69,52 +82,68 @@ class DemoSource(private val assets: AssetManager) : StatusSource {
     }
 }
 
-/** Selects an absolute su path instead of relying on the app process PATH. */
+/**
+ * Finds the `su` binary on any root solution (Magisk, KernelSU, APatch, legacy) without a hard-coded
+ * location: the app's own PATH first, then the well-known directories, then plain `su`. A candidate that
+ * cannot be started is skipped, so a priv-app with restricted file visibility still finds a working one.
+ */
 object RootShell {
-    private val candidates = listOf(
-        "/product/bin/su",
-        "/debug_ramdisk/su",
-        "/system/bin/su",
-        "/system/xbin/su",
-        "/sbin/su",
-        "/vendor/bin/su",
+    private val extraDirs = listOf(
+        "/product/bin", "/debug_ramdisk", "/system/bin", "/system/xbin", "/sbin",
+        "/vendor/bin", "/odm/bin", "/data/adb/ksu/bin", "/data/adb/ap/bin", "/data/adb/magisk",
     )
 
     @Volatile
     private var selected: String? = null
 
+    private fun candidates(): List<String> {
+        val fromPath = System.getenv("PATH").orEmpty().split(':').filter { it.startsWith("/") }
+        return (fromPath + extraDirs).map { it.trimEnd('/') + "/su" }.distinct()
+    }
+
     @Synchronized
     fun configure(): String {
         selected?.let { return it }
-        val path = candidates.firstOrNull { File(it).canExecute() } ?: "su"
+        val path = candidates().firstOrNull { File(it).canExecute() } ?: "su"
         selected = path
         return path
     }
 
     data class Result(val code: Int, val out: String, val err: String)
 
-    /** Runs exactly `/absolute/path/to/su -c <command>` and captures both streams. */
+    /** Runs `<su> -c <command>` through the first su that starts, captures both streams; null on timeout. */
     fun exec(command: String, timeoutMs: Long): Result? {
-        val path = selected ?: configure()
-        val process = ProcessBuilder(path, "-c", command).start()
-        // Nothing is ever written to the root shell: close stdin right away so no tool in the chain can wait on it.
-        runCatching { process.outputStream.close() }
-        val out = StringBuilder()
-        val err = StringBuilder()
-        val outThread = thread(start = true, name = "zsm-stdout") { process.inputStream.bufferedReader().useLines { it.forEach { line -> out.append(line).append('\n') } } }
-        val errThread = thread(start = true, name = "zsm-stderr") { process.errorStream.bufferedReader().useLines { it.forEach { line -> err.append(line).append('\n') } } }
-        if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
-            process.destroyForcibly()
-            outThread.join(250)
-            errThread.join(250)
-            return null
+        val order = (listOfNotNull(selected) + candidates() + "su").distinct()
+        var lastError: IOException? = null
+        for (path in order) {
+            val process = try {
+                ProcessBuilder(path, "-c", command).start()
+            } catch (e: IOException) {
+                lastError = e
+                if (selected == path) selected = null
+                continue
+            }
+            selected = path
+            // Nothing is ever written to the root shell: close stdin right away so no tool in the chain can wait on it.
+            runCatching { process.outputStream.close() }
+            val out = StringBuilder()
+            val err = StringBuilder()
+            val outThread = thread(start = true, name = "zsm-stdout") { process.inputStream.bufferedReader().useLines { it.forEach { line -> out.append(line).append('\n') } } }
+            val errThread = thread(start = true, name = "zsm-stderr") { process.errorStream.bufferedReader().useLines { it.forEach { line -> err.append(line).append('\n') } } }
+            if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+                process.destroyForcibly()
+                outThread.join(250)
+                errThread.join(250)
+                return null
+            }
+            outThread.join(1000)
+            errThread.join(1000)
+            return Result(process.exitValue(), out.toString(), err.toString())
         }
-        outThread.join(1000)
-        errThread.join(1000)
-        return Result(process.exitValue(), out.toString(), err.toString())
+        throw lastError ?: IOException("su not found")
     }
 
-    fun candidateDescription(): String = candidates.joinToString(", ")
+    fun candidateDescription(): String = candidates().joinToString(", ")
 }
 
 /**
@@ -219,6 +248,14 @@ class RootEngineSource(
         val elapsed = System.currentTimeMillis() - started
         return r?.let { EngineCommandResult(it.code, it.out, it.err, elapsed) }
             ?: EngineCommandResult(-1, "", "timeout", elapsed)
+    }
+
+    override suspend fun logDirGet(): EngineCommandResult = command("sh ${quote(enginePath())} logdir get", timeoutMs)
+
+    override suspend fun logDirSet(path: String): EngineCommandResult {
+        val error = SwapControlValidation.validateLogDir(path)
+        if (error != null) return EngineCommandResult(3, "", error, 0)
+        return command("sh ${quote(enginePath())} logdir set ${quote(path)}", timeoutMs)
     }
 
     override suspend fun plan(request: SwapControlRequest): EngineCommandResult = withContext(dispatcher) {

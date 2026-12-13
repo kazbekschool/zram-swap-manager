@@ -14,6 +14,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 const val DEFAULT_ENGINE_PATH = "/data/adb/modules/ZramSwapManager/zswapmgr"
 const val PREFS_NAME = "zsm_prefs"
@@ -42,6 +45,8 @@ data class UiState(
     val plan: String? = null,
     val applyInProgress: Boolean = false,
     val operationMessage: String? = null,
+    val logDir: String? = null,
+    val logFile: String? = null,
 )
 
 class DashboardVM(private val demo: StatusSource, private val root: StatusSource, private val prefs: android.content.SharedPreferences?) : ViewModel() {
@@ -56,12 +61,54 @@ class DashboardVM(private val demo: StatusSource, private val root: StatusSource
     ))
     val state: StateFlow<UiState> = _state.asStateFlow()
 
-    fun refresh() { val current = _state.value; if (current.loading) return; _state.value = current.copy(loading = true); viewModelScope.launch { val source = if (current.mode == SourceMode.DEMO) demo else root; val result = source.status(); _state.value = _state.value.copy(loading = false, result = result); if (current.mode == SourceMode.ENGINE) { (root as? EngineOperations)?.log("status", "result=${if (result is SourceResult.Ok) "ok" else "error"}") } } }
+    fun refresh() { val current = _state.value; if (current.loading) return; _state.value = current.copy(loading = true); viewModelScope.launch { val source = if (current.mode == SourceMode.DEMO) demo else root; val result = source.status(); _state.value = _state.value.copy(loading = false, result = result); if (current.mode == SourceMode.ENGINE && result is SourceResult.Ok && _state.value.logDir == null) loadLogDir() } }
     fun toggleMode() { val next = if (_state.value.mode == SourceMode.DEMO) SourceMode.ENGINE else SourceMode.DEMO; _state.value = _state.value.copy(mode = next, result = null, plan = null, operationMessage = null); if (next == SourceMode.ENGINE) viewModelScope.launch { (root as? EngineOperations)?.log("root_mode", "enabled") }; refresh() }
     fun setSnapshotPath(path: String) { val v = path.trim(); if (v.isEmpty()) return; prefs?.edit()?.putString(KEY_SNAPSHOT_PATH, v)?.apply(); _state.value = _state.value.copy(snapshotPath = v) }
     fun writeTestMarker() { val ops = root as? EngineOperations ?: return; viewModelScope.launch { val r = ops.log("test_mark", "UI test marker"); _state.value = _state.value.copy(operationMessage = if (r.code == 0) "Тестовая отметка записана" else "Лог недоступен") } }
     fun saveSnapshot() { val ops = root as? EngineOperations ?: return; val path = _state.value.snapshotPath; viewModelScope.launch { val r = ops.snapshot(path); ops.log("snapshot", "result=${if (r.code == 0) "ok" else "error"}"); _state.value = _state.value.copy(operationMessage = if (r.code == 0) "Снимок сохранён: $path" else "Снимок отклонён: ${r.err}") } }
     fun runBenchmark() { val ops = root as? EngineOperations ?: return; viewModelScope.launch { val r = ops.benchmark(3); ops.log("benchmark", "result=${if (r.code == 0) "ok" else "error"}"); _state.value = _state.value.copy(operationMessage = if (r.code == 0) "Benchmark: ${r.out.trim()}" else "Benchmark недоступен: ${r.err}") } }
+    private fun parseLogDir(out: String): Pair<String, String>? = runCatching {
+        val o = Json.parseToJsonElement(out.trim()).jsonObject
+        o["logDir"]!!.jsonPrimitive.content to o["logFile"]!!.jsonPrimitive.content
+    }.getOrNull()
+
+    fun loadLogDir() {
+        val ops = root as? EngineOperations ?: return
+        viewModelScope.launch {
+            val r = ops.logDirGet()
+            if (r.code == 0) parseLogDir(r.out)?.let { (d, f) -> _state.value = _state.value.copy(logDir = d, logFile = f) }
+        }
+    }
+
+    /** Sets the log directory ("default" resets it); the engine copies the current log into the new folder. */
+    fun applyLogDir(path: String) {
+        if (_state.value.mode == SourceMode.DEMO) { _state.value = _state.value.copy(operationMessage = "Демо-режим не меняет папку логов"); return }
+        val ops = root as? EngineOperations ?: return
+        val v = path.trim()
+        viewModelScope.launch {
+            val r = ops.logDirSet(v)
+            if (r.code == 0) {
+                val o = runCatching { Json.parseToJsonElement(r.out.trim()).jsonObject }.getOrNull()
+                val parsed = parseLogDir(r.out)
+                val copied = o?.get("copied")?.jsonPrimitive?.content == "true"
+                val note = o?.get("note")?.jsonPrimitive?.content.orEmpty()
+                val tail = when {
+                    copied -> ". Текущий лог скопирован."
+                    note == "target-exists-not-overwritten" -> ". В новой папке лог уже есть, он не перезаписан."
+                    note == "copy-failed" -> ". Копирование старого лога не удалось."
+                    else -> "."
+                }
+                _state.value = _state.value.copy(
+                    logDir = parsed?.first ?: _state.value.logDir,
+                    logFile = parsed?.second ?: _state.value.logFile,
+                    operationMessage = "Папка логов: ${parsed?.first ?: v}$tail",
+                )
+            } else {
+                _state.value = _state.value.copy(operationMessage = "Папка логов не изменена: ${r.err.ifBlank { r.out }}")
+            }
+        }
+    }
+
     fun setEnginePath(path: String) { val v = path.trim(); if (v.isEmpty()) return; prefs?.edit()?.putString(KEY_ENGINE_PATH, v)?.apply(); _state.value = _state.value.copy(enginePath = v) }
     fun setControlValues(algorithm: String, zram: String, path: String, swap: String, priority: String) { prefs?.edit()?.putString(KEY_SWAP_ALGORITHM, algorithm)?.putString(KEY_ZRAM_SIZE, zram)?.putString(KEY_SWAP_PATH, path)?.putString(KEY_SWAP_SIZE, swap)?.putString(KEY_SWAP_PRIORITY, priority)?.apply(); _state.value = _state.value.copy(algorithm = algorithm, zramSizeMiB = zram, swapPath = path, swapSizeMiB = swap, swapPriority = priority) }
     private fun request(): SwapControlRequest? = _state.value.let { runCatching { SwapControlRequest(it.algorithm, it.zramSizeMiB.toInt(), it.swapPath, it.swapSizeMiB.toInt(), it.swapPriority.toInt()) }.getOrNull() }
