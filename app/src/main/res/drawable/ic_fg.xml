@@ -1,12 +1,8 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path
-        android:fillColor="#7FD4A0"
-        android:pathData="M28,46 h32 l-9,-9 h7 l14,14 H50 l-22,0 z" />
-    <path
-        android:fillColor="#7FB8D4"
-        android:pathData="M80,62 H48 l9,9 h-7 l-14,-14 h44 z" />
-</vector>
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The artwork is a rounded tile with its own glow border: shown whole inside the adaptive-icon safe zone. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_launcher_art"
+    android:insetLeft="15%"
+    android:insetTop="15%"
+    android:insetRight="15%"
+    android:insetBottom="15%" />

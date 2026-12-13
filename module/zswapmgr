@@ -1,7 +1,7 @@
 #!/system/bin/sh
-# zswapmgr v0.1.0-M5.6 — fast status plus explicit, validated ZRAM/disk-swap control.
+# zswapmgr v0.1.0-M5.7 — fast status plus explicit, validated ZRAM/disk-swap control.
 SCHEMA=2
-VERSION="0.1.0-M5.6"
+VERSION="0.1.0-M5.7"
 ENGINE_DIR=/data/adb/zram-swap-manager
 BACKUP_DIR=$ENGINE_DIR/backups
 WARN=""
@@ -198,6 +198,8 @@ else
 fi
 alg_supported() { for A in $COMP_RAW; do A=${A#\[}; A=${A%\]}; [ "$A" = "$1" ] && return 0; done; return 1; }
 TOOL_JSON=""; SELINUX=unknown; SELINUX_SOURCE=""; FS_JSON=""; MOUNT_JSON=""; ZFIELDS=""
+rd1 /sys/fs/selinux/enforce
+case "$R" in 1) SELINUX=Enforcing; SELINUX_SOURCE=/sys/fs/selinux/enforce;; 0) SELINUX=Permissive; SELINUX_SOURCE=/sys/fs/selinux/enforce;; esac
 if [ "$HEAVY" = true ]; then
   for tool in swapon swapoff mkswap fallocate dd; do p=$(command -v "$tool" 2>/dev/null); present=false; executable=false; [ -n "$p" ] && present=true; [ -x "$p" ] && executable=true; item=$(printf '"%s":{"present":%s,"path":"%s","executable":%s}' "$tool" "$present" "$p" "$executable"); [ -z "$TOOL_JSON" ] && TOOL_JSON="$item" || TOOL_JSON="$TOOL_JSON,$item"; done
   if command -v getenforce >/dev/null 2>&1; then SELINUX=$(getenforce 2>/dev/null); SELINUX_SOURCE=getenforce; elif [ -r /sys/fs/selinux/enforce ]; then [ "$(cat /sys/fs/selinux/enforce 2>/dev/null)" = 1 ] && SELINUX=Enforcing || SELINUX=Permissive; SELINUX_SOURCE=/sys/fs/selinux/enforce; fi

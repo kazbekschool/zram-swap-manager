@@ -1,6 +1,6 @@
 id=ZramSwapManager
 name=ZRAM Swap Manager
-version=v0.1.0-M5.6
-versionCode=10
+version=v0.1.0-M5.7
+versionCode=11
 author=kazbekschool
 description=ZRAM and disk-swap control with validated plan/apply, diagnostics, snapshots and benchmark. The control app ships as a system priv-app (cannot be uninstalled while the module is active). Writeback is not enabled automatically.

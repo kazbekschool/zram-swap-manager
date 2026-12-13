@@ -169,6 +169,20 @@ private fun SettingsPane(state: UiState, vm: DashboardVM, onApply: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     val status = (state.result as? SourceResult.Ok)?.status
     val supported = status?.zram?.compression?.supported.orEmpty()
+    // Apply only makes sense when the form differs from what is running right now.
+    val zramNow = status?.zram
+    val zramMiB = zram.trim().toLongOrNull()
+    val swapMiB = swapSize.trim().toLongOrNull()
+    val prio = priority.trim().toLongOrNull()
+    val swapNow = status?.swaps?.firstOrNull { it.name == swapPath.trim() }
+    val unchanged = zramNow != null && zramMiB != null && swapMiB != null && prio != null && swapNow != null &&
+        zramNow.compression?.current == algorithm.trim() &&
+        zramNow.diskSizeBytes == zramMiB * 1048576L &&
+        kotlin.math.abs(swapNow.sizeKb - swapMiB * 1024L) <= 64L &&
+        swapNow.priority == prio
+    val needKb = (zramNow?.mmStat?.origData ?: 0L) / 1024L + 262144L
+    val availKb = status?.ram?.availableKb ?: 0L
+    val lowMemory = status != null && availKb > 0 && availKb < needKb
     SectionCard("Возможности и preflight", listOf(
         "SELinux enforcing" to Format.bool((state.result as? SourceResult.Ok)?.status?.preflight?.selinux?.enforcing),
         "Безопасно для apply" to Format.bool((state.result as? SourceResult.Ok)?.status?.preflight?.safeForApply),
@@ -204,8 +218,10 @@ private fun SettingsPane(state: UiState, vm: DashboardVM, onApply: () -> Unit) {
         OutlinedTextField(priority, { priority = it }, label = { Text("Приоритет") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { vm.setControlValues(algorithm, zram, swapPath, swapSize, priority); vm.planControl() }) { Text("Показать план") }
-            Button(enabled = state.plan != null && state.mode == SourceMode.ENGINE, onClick = onApply) { Text("Apply") }
+            Button(enabled = state.plan != null && state.mode == SourceMode.ENGINE && !unchanged, onClick = onApply) { Text("Apply") }
         }
+        if (unchanged) Text("Параметры совпадают с тем, что работает сейчас: применять нечего.", style = MaterialTheme.typography.bodySmall)
+        else if (lowMemory) Text("Сейчас свободной памяти (${Format.kbHuman(availKb)}) меньше, чем нужно для безопасной миграции zram (${Format.kbHuman(needKb)}): движок, скорее всего, отклонит Apply. Надёжнее применять сразу после перезагрузки.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         state.plan?.let { Text(it, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
         Text("Apply требует точного подтверждения APPLY; writeback не включается автоматически.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         state.operationMessage?.let { msg ->
