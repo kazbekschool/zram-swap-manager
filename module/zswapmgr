@@ -1,7 +1,7 @@
 #!/system/bin/sh
-# zswapmgr v0.1.0-M5.8 — fast status plus explicit, validated ZRAM/disk-swap control.
+# zswapmgr v0.1.0-M5.9 — fast status plus explicit, validated ZRAM/disk-swap control.
 SCHEMA=2
-VERSION="0.1.0-M5.8"
+VERSION="0.1.0-M5.9"
 ENGINE_DIR=/data/adb/zram-swap-manager
 BACKUP_DIR=$ENGINE_DIR/backups
 WARN=""
@@ -259,7 +259,15 @@ case "$CMD" in
     [ -w "$ZDEV/disksize" ] || fail "zram disksize interface is unavailable; swap was not disabled"
     mkdir -p "$BACKUP_DIR" 2>/dev/null || fail "cannot create module-owned backup directory"
     [ -f "$STOCK_CONF" ] || stock_save
-    BACKUP="$BACKUP_DIR/status-$TS.json"; status_json > "$BACKUP" 2>/dev/null || fail "cannot write status backup: $BACKUP"
+    BACKUP="$BACKUP_DIR/status-$TS.json"
+    BJSON=$(status_json 2>/dev/null)
+    { printf '%s\n' "$BJSON" > "$BACKUP"; } 2> "$BACKUP.err"; BRC=$?
+    if [ "$BRC" -ne 0 ] || [ ! -s "$BACKUP" ]; then
+      EMSG=$(head -c 160 "$BACKUP.err" 2>/dev/null | tr '\n' ' ')
+      BSZ=$(wc -c < "$BACKUP" 2>/dev/null)
+      fail "cannot write status backup: $BACKUP (rc=$BRC size=${BSZ:-none} json=${#BJSON}B err=${EMSG:-none} who=$(id 2>/dev/null | cut -c1-70))"
+    fi
+    rm -f "$BACKUP.err" 2>/dev/null
     AVAILABLE_KB=$(num_or "$(mem MemAvailable)" 0); ORIG_KB=$((ZORIG / 1024)); REQUIRED_KB=$((ORIG_KB + 262144))
     if [ "$AVAILABLE_KB" -gt 0 ] && [ "$AVAILABLE_KB" -lt "$REQUIRED_KB" ]; then
       sync 2>/dev/null || true

@@ -24,6 +24,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -218,8 +221,15 @@ private fun SettingsPane(state: UiState, vm: DashboardVM, onApply: () -> Unit) {
         Text("Benchmark читает только /proc и zram sysfs, максимум 10 секунд; swap не отключается.", style = MaterialTheme.typography.bodySmall)
         Text("Управление ZRAM и disk swap", style = MaterialTheme.typography.titleMedium)
         Text("Алгоритмы из status: ${supported.joinToString().ifBlank { "нет данных" }}", style = MaterialTheme.typography.bodySmall)
-        OutlinedTextField(algorithm, { vm.updateForm(algorithm = it) }, label = { Text("Алгоритм") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        if (supported.isNotEmpty()) {
+            AlgorithmDropdown(algorithm, supported) { vm.updateForm(algorithm = it) }
+            if (algorithm.trim() !in supported) Text("«$algorithm» нет в списке ядра: Apply будет отклонён.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+        } else {
+            OutlinedTextField(algorithm, { vm.updateForm(algorithm = it) }, label = { Text("Алгоритм") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Text("Список алгоритмов ядра недоступен (нет данных от движка): введите вручную.", style = MaterialTheme.typography.labelSmall)
+        }
         FieldHint(liveAlg ?: "—", "Сток", stockAlg) { vm.updateForm(algorithm = it) }
+        AlgorithmHelp(supported)
         OutlinedTextField(zram, { vm.updateForm(zram = it) }, label = { Text("ZRAM MiB (256..8192)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         FieldHint(liveZramMiB?.let { "$it MiB" } ?: "—", "Сток", stockMiB) { vm.updateForm(zram = it) }
         OutlinedTextField(swapPath, { vm.updateForm(swapPath = it) }, label = { Text("Путь disk swap") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -244,6 +254,59 @@ private fun SettingsPane(state: UiState, vm: DashboardVM, onApply: () -> Unit) {
             TextButton(onClick = { clipboard.setText(AnnotatedString(msg)) }) { Text("Копировать сообщение") }
         }
     } }
+}
+
+/** Algorithm picker fed by the kernel's own list (/sys/block/zram0/comp_algorithm), so a typo is impossible. */
+@Composable
+private fun AlgorithmDropdown(value: String, options: List<String>, onSelect: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = {},
+            readOnly = true,
+            label = { Text("Алгоритм сжатия") },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            modifier = Modifier.menuAnchor().fillMaxWidth(),
+        )
+        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { o -> DropdownMenuItem(text = { Text(o) }, onClick = { onSelect(o); expanded = false }) }
+        }
+    }
+}
+
+private data class AlgoRow(val name: String, val speed: String, val ratio: String, val cpu: String)
+
+private val algoRows = listOf(
+    AlgoRow("lzo", "Высокая", "Средняя", "Низкая"),
+    AlgoRow("lzo-rle", "Высокая", "Средняя", "Низкая"),
+    AlgoRow("lz4", "Очень высокая", "Низкая–средняя", "Очень низкая"),
+    AlgoRow("zstd", "Средняя", "Очень высокая", "Средняя–высокая"),
+    AlgoRow("deflate", "Низкая", "Высокая", "Высокая"),
+)
+
+/** Rule-of-thumb comparison; rows the running kernel does not offer are greyed out. */
+@Composable
+private fun AlgorithmHelp(supported: List<String>) {
+    Text("Справка по алгоритмам", style = MaterialTheme.typography.labelLarge)
+    val head = MaterialTheme.typography.labelSmall
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Алгоритм", style = head, modifier = Modifier.weight(1.1f))
+        Text("Скорость сжатия", style = head, modifier = Modifier.weight(1.2f))
+        Text("Степень сжатия", style = head, modifier = Modifier.weight(1.2f))
+        Text("Нагрузка CPU", style = head, modifier = Modifier.weight(1.2f))
+    }
+    algoRows.forEach { r ->
+        val on = r.name in supported
+        val color = if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(r.name + if (on) "" else " (нет)", style = head, color = color, modifier = Modifier.weight(1.1f))
+            Text(r.speed, style = head, color = color, modifier = Modifier.weight(1.2f))
+            Text(r.ratio, style = head, color = color, modifier = Modifier.weight(1.2f))
+            Text(r.cpu, style = head, color = color, modifier = Modifier.weight(1.2f))
+        }
+    }
+    Text("Ориентировочно: результат зависит от данных и ядра. «нет» — этого алгоритма ядро не предлагает, выбрать его нельзя.", style = head)
 }
 
 /** Small caption under a field: what is running now, and a tappable default/stock value to put back. */
