@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import io.github.kazbekschool.zramswapmanager.data.DemoSource
 import io.github.kazbekschool.zramswapmanager.data.EngineOperations
+import io.github.kazbekschool.zramswapmanager.data.EngineStatus
 import io.github.kazbekschool.zramswapmanager.data.RootEngineSource
 import io.github.kazbekschool.zramswapmanager.data.SourceResult
 import io.github.kazbekschool.zramswapmanager.data.StatusSource
@@ -27,6 +28,9 @@ const val KEY_ZRAM_SIZE = "zram_size"
 const val KEY_SWAP_PATH = "swap_path"
 const val KEY_SWAP_SIZE = "swap_size"
 const val KEY_SWAP_PRIORITY = "swap_priority"
+const val DEFAULT_SWAP_PATH = "/data/adb/zram-swap-manager/swap/swapfile"
+const val DEFAULT_SWAP_SIZE = "1024"
+const val DEFAULT_SWAP_PRIORITY = "-3"
 const val PROJECT_LOG_PATH = "/storage/emulated/0/ZRAM_and_SWAP_project.log"
 
 enum class SourceMode { DEMO, ENGINE }
@@ -45,6 +49,7 @@ data class UiState(
     val plan: String? = null,
     val applyInProgress: Boolean = false,
     val operationMessage: String? = null,
+    val formEdited: Boolean = false,
     val logDir: String? = null,
     val logFile: String? = null,
 )
@@ -61,7 +66,7 @@ class DashboardVM(private val demo: StatusSource, private val root: StatusSource
     ))
     val state: StateFlow<UiState> = _state.asStateFlow()
 
-    fun refresh() { val current = _state.value; if (current.loading) return; _state.value = current.copy(loading = true); viewModelScope.launch { val source = if (current.mode == SourceMode.DEMO) demo else root; val result = source.status(); _state.value = _state.value.copy(loading = false, result = result); if (current.mode == SourceMode.ENGINE && result is SourceResult.Ok && _state.value.logDir == null) loadLogDir() } }
+    fun refresh() { val current = _state.value; if (current.loading) return; _state.value = current.copy(loading = true); viewModelScope.launch { val source = if (current.mode == SourceMode.DEMO) demo else root; val result = source.status(); _state.value = _state.value.copy(loading = false, result = result); if (current.mode == SourceMode.ENGINE && result is SourceResult.Ok && !_state.value.formEdited) _state.value = liveForm(result.status, _state.value); if (current.mode == SourceMode.ENGINE && result is SourceResult.Ok && _state.value.logDir == null) loadLogDir() } }
     fun toggleMode() { val next = if (_state.value.mode == SourceMode.DEMO) SourceMode.ENGINE else SourceMode.DEMO; _state.value = _state.value.copy(mode = next, result = null, plan = null, operationMessage = null); if (next == SourceMode.ENGINE) viewModelScope.launch { (root as? EngineOperations)?.log("root_mode", "enabled") }; refresh() }
     fun setSnapshotPath(path: String) { val v = path.trim(); if (v.isEmpty()) return; prefs?.edit()?.putString(KEY_SNAPSHOT_PATH, v)?.apply(); _state.value = _state.value.copy(snapshotPath = v) }
     fun writeTestMarker() { val ops = root as? EngineOperations ?: return; viewModelScope.launch { val r = ops.log("test_mark", "UI test marker"); _state.value = _state.value.copy(operationMessage = if (r.code == 0) "Тестовая отметка записана" else "Лог недоступен") } }
@@ -71,6 +76,37 @@ class DashboardVM(private val demo: StatusSource, private val root: StatusSource
     private fun engineMessage(out: String): String =
         runCatching { Json.parseToJsonElement(out.trim()).jsonObject["message"]?.jsonPrimitive?.content }.getOrNull()
             ?: out.trim()
+
+    /** What is running right now, expressed in the form's units (MiB, path, priority). */
+    private fun liveForm(s: EngineStatus, cur: UiState): UiState {
+        val z = s.zram
+        val disk = s.swaps.firstOrNull { !it.name.contains("zram") }
+        return cur.copy(
+            algorithm = z?.compression?.current?.takeIf { it.isNotBlank() } ?: cur.algorithm,
+            zramSizeMiB = z?.diskSizeBytes?.takeIf { it > 0 }?.let { ((it + 524288L) / 1048576L).toString() } ?: cur.zramSizeMiB,
+            swapPath = disk?.name ?: cur.swapPath,
+            swapSizeMiB = disk?.let { ((it.sizeKb + 512L) / 1024L).toString() } ?: cur.swapSizeMiB,
+            swapPriority = disk?.priority?.toString() ?: cur.swapPriority,
+        )
+    }
+
+    /** Edits are kept in the ViewModel, so they survive tab switches; a refresh never overwrites them. */
+    fun updateForm(algorithm: String? = null, zram: String? = null, swapPath: String? = null, swapSize: String? = null, priority: String? = null) {
+        val s = _state.value
+        _state.value = s.copy(
+            algorithm = algorithm ?: s.algorithm,
+            zramSizeMiB = zram ?: s.zramSizeMiB,
+            swapPath = swapPath ?: s.swapPath,
+            swapSizeMiB = swapSize ?: s.swapSizeMiB,
+            swapPriority = priority ?: s.swapPriority,
+            formEdited = true,
+        )
+    }
+
+    fun resetFormToLive() {
+        val st = (_state.value.result as? SourceResult.Ok)?.status ?: return
+        _state.value = liveForm(st, _state.value).copy(formEdited = false)
+    }
 
     private fun parseLogDir(out: String): Pair<String, String>? = runCatching {
         val o = Json.parseToJsonElement(out.trim()).jsonObject
@@ -118,7 +154,7 @@ class DashboardVM(private val demo: StatusSource, private val root: StatusSource
     fun setControlValues(algorithm: String, zram: String, path: String, swap: String, priority: String) { prefs?.edit()?.putString(KEY_SWAP_ALGORITHM, algorithm)?.putString(KEY_ZRAM_SIZE, zram)?.putString(KEY_SWAP_PATH, path)?.putString(KEY_SWAP_SIZE, swap)?.putString(KEY_SWAP_PRIORITY, priority)?.apply(); _state.value = _state.value.copy(algorithm = algorithm, zramSizeMiB = zram, swapPath = path, swapSizeMiB = swap, swapPriority = priority) }
     private fun request(): SwapControlRequest? = _state.value.let { runCatching { SwapControlRequest(it.algorithm, it.zramSizeMiB.toInt(), it.swapPath, it.swapSizeMiB.toInt(), it.swapPriority.toInt()) }.getOrNull() }
     fun planControl() { if (_state.value.mode == SourceMode.DEMO) { _state.value = _state.value.copy(operationMessage = "Демо-режим не выполняет plan/apply"); return }; val ops = root as? EngineOperations ?: return; val req = request() ?: run { _state.value = _state.value.copy(operationMessage = "Проверьте числовые поля"); return }; viewModelScope.launch { val r = ops.plan(req); ops.log("plan", "result=${if (r.code == 0) "ok" else "error"}"); _state.value = _state.value.copy(plan = r.out.ifBlank { r.err }, operationMessage = if (r.code == 0) "План построен" else "План отклонён: ${r.err}") } }
-    fun applyControl() { if (_state.value.mode == SourceMode.DEMO) { _state.value = _state.value.copy(operationMessage = "Демо-режим не выполняет apply"); return }; val ops = root as? EngineOperations ?: return; val req = request() ?: run { _state.value = _state.value.copy(operationMessage = "Проверьте числовые поля"); return }; _state.value = _state.value.copy(applyInProgress = true); viewModelScope.launch { val r = ops.apply(req); ops.log("apply", "result=${if (r.code == 0) "ok" else "error"}"); _state.value = _state.value.copy(applyInProgress = false, operationMessage = if (r.code == 0) "Применено: ${engineMessage(r.out)}" else "Apply не выполнен: ${r.err.ifBlank { r.out }}"); if (r.code == 0) refresh() } }
+    fun applyControl() { if (_state.value.mode == SourceMode.DEMO) { _state.value = _state.value.copy(operationMessage = "Демо-режим не выполняет apply"); return }; val ops = root as? EngineOperations ?: return; val req = request() ?: run { _state.value = _state.value.copy(operationMessage = "Проверьте числовые поля"); return }; _state.value = _state.value.copy(applyInProgress = true); viewModelScope.launch { val r = ops.apply(req); ops.log("apply", "result=${if (r.code == 0) "ok" else "error"}"); _state.value = _state.value.copy(applyInProgress = false, operationMessage = if (r.code == 0) "Применено: ${engineMessage(r.out)}" else "Apply не выполнен: ${r.err.ifBlank { r.out }}"); if (r.code == 0) { _state.value = _state.value.copy(formEdited = false); refresh() } } }
 }
 
 @Suppress("UNCHECKED_CAST")

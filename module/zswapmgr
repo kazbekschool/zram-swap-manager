@@ -1,7 +1,7 @@
 #!/system/bin/sh
-# zswapmgr v0.1.0-M5.7 — fast status plus explicit, validated ZRAM/disk-swap control.
+# zswapmgr v0.1.0-M5.8 — fast status plus explicit, validated ZRAM/disk-swap control.
 SCHEMA=2
-VERSION="0.1.0-M5.7"
+VERSION="0.1.0-M5.8"
 ENGINE_DIR=/data/adb/zram-swap-manager
 BACKUP_DIR=$ENGINE_DIR/backups
 WARN=""
@@ -27,10 +27,17 @@ DEFAULT_LOG_PRIMARY=$DEFAULT_LOG_DIR/$LOG_NAME
 LOG_PRIMARY=$DEFAULT_LOG_PRIMARY
 LOG_FALLBACK=$ENGINE_DIR/$LOG_NAME
 LOGDIR_CONF=$ENGINE_DIR/logdir.conf
+STOCK_CONF=$ENGINE_DIR/stock.conf
+# Records the ROM's own zram setup (as found at boot, before any apply) so the UI can offer "back to stock".
+stock_save() {
+  [ "$ZPRESENT" = true ] && [ "$ZALGO" != unknown ] || return 1
+  mkdir -p "$ENGINE_DIR" 2>/dev/null || return 1
+  printf 'algorithm=%s\nzramBytes=%s\nzramSwapPriority=%s\n' "$ZALGO" "$ZDISK" "$ZSWAP_PRIO" > "$STOCK_CONF.tmp" 2>/dev/null && mv -f "$STOCK_CONF.tmp" "$STOCK_CONF" 2>/dev/null
+}
 # Log directory: only shared storage or the module-owned directory; no shell metacharacters.
 valid_log_dir() {
   case "$1" in
-    /storage/emulated/0|/storage/emulated/0/*|/sdcard|/sdcard/*|/data/media/0|/data/media/0/*|/data/adb/zram-swap-manager|/data/adb/zram-swap-manager/*) ;;
+    /storage/emulated/0|/storage/emulated/0/*|/storage/[0-9A-Fa-f]*-[0-9A-Fa-f]*|/storage/[0-9A-Fa-f]*-[0-9A-Fa-f]*/*|/sdcard|/sdcard/*|/data/media/0|/data/media/0/*|/data/adb/zram-swap-manager|/data/adb/zram-swap-manager/*) ;;
     *) return 1;;
   esac
   case "$1" in *..*|*\;*|*\|*|*\&*|*\`*|*\$*|*\"*|*\'*|*\\*|*\<*|*\>*|*\**|*\?*) return 1;; esac
@@ -58,7 +65,7 @@ log_event() {
 [ "$1" = log ] && { shift; [ "$#" -ge 1 ] || fail "log requires event" 2; log_event "$@"; exit 0; }
 
 CMD=${1:-status}; shift 2>/dev/null || true
-case "$CMD" in version|status|json|preflight|plan|benchmark|snapshot|apply|logdir) ;; *) fail "usage: zswapmgr status|preflight|plan|benchmark [seconds]|snapshot <path>|plan --algorithm <alg> --zram-size-mib <n> --swap-path <path> --swap-size-mib <n> --swap-priority <n>|apply ... --confirm APPLY" 2;; esac
+case "$CMD" in version|status|json|preflight|plan|benchmark|snapshot|apply|logdir|stock) ;; *) fail "usage: zswapmgr status|preflight|plan|benchmark [seconds]|snapshot <path>|plan --algorithm <alg> --zram-size-mib <n> --swap-path <path> --swap-size-mib <n> --swap-priority <n>|apply ... --confirm APPLY" 2;; esac
 [ "$CMD" = json ] && CMD=status
 
 BENCH_ARG="3"
@@ -67,6 +74,9 @@ if [ "$CMD" = benchmark ]; then
   [ "$#" -le 1 ] || fail "benchmark accepts at most one seconds argument" 2
   [ "$#" -eq 0 ] || BENCH_ARG=$1
   shift 2>/dev/null || true
+elif [ "$CMD" = stock ]; then
+  STOCK_ACTION=${1:-save}; [ "$#" -ge 1 ] && shift
+  [ "$STOCK_ACTION" = save ] || fail "usage: zswapmgr stock save" 2
 elif [ "$CMD" = logdir ]; then
   LD_ACTION=${1:-get}; LD_ARG=""
   [ "$#" -ge 1 ] && shift
@@ -164,11 +174,12 @@ R=$(uname -r 2>/dev/null); sstr "$R"; KERNEL=$R
 if command -v timeout >/dev/null 2>&1; then MG=$(timeout 3 magisk -v 2>/dev/null); else MG=$(magisk -v 2>/dev/null); fi
 MG=${MG%%"$NL"*}; [ -z "$MG" ] && [ -d /data/adb/magisk ] && MG="detected(no-cli)"; sstr "$MG"; MG=$R
 ROOT_OK=false; [ "$(id -u 2>/dev/null)" = 0 ] && ROOT_OK=true
-SWAPS=""
+SWAPS=""; ZSWAP_PRIO=0
 if [ -r /proc/swaps ]; then
   while read -r f t sz us pr; do
     { [ "$f" = Filename ] || [ -z "$f" ]; } && continue
     sstr "$f"; I1=$R; sstr "$t"; I2=$R; nnum "$sz" 0; I3=$R; nnum "$us" 0; I4=$R; nint "$pr" 0; I5=$R
+    case "$I1" in *zram*) ZSWAP_PRIO=$I5;; esac
     ITEM="{\"name\":\"$I1\",\"type\":\"$I2\",\"sizeKb\":$I3,\"usedKb\":$I4,\"priority\":$I5}"
     if [ -z "$SWAPS" ]; then SWAPS=$ITEM; else SWAPS="$SWAPS,$ITEM"; fi
   done < /proc/swaps
@@ -212,7 +223,7 @@ sstr "$SELINUX"; P1=$R; sstr "$SELINUX_SOURCE"; P2=$R; sstr "$ZDEV"; P3=$R; bool
 PREFLIGHT="\"selinux\":{\"enforcing\":$SEBOOL,\"state\":\"$P1\",\"source\":\"$P2\"},\"tools\":{$TOOL_JSON},\"filesystems\":{$FS_JSON},\"mountinfoReadable\":$P4,\"mounts\":[$MOUNT_JSON],\"zramNodes\":[{\"path\":\"$P3\",\"present\":$ZPRESENT,\"fields\":{$ZFIELDS}}],\"safeForApply\":$ROOT_OK,\"notes\":[\"apply never enables writeback automatically\"]"
 bool /proc/config.gz; C1=$R; bool /proc/meminfo; C2=$R; bool /proc/swaps; C3=$R
 CAPABILITIES="\"root\":$ROOT_OK,\"procConfig\":$C1,\"meminfo\":$C2,\"swapinfo\":$C3,\"zramNode\":$ZPRESENT,\"engine\":true,\"preflight\":true,\"selinuxEnforcing\":$SEBOOL"
-SW1=""; SW2=""; SW3=""; KWB=false; KZSTD=false; SHN=sh
+SW1=""; SW2=""; SW3=""; KWB=false; KZSTD=false; SHN=sh; STOCK_JSON=null
 case "$CMD" in status|snapshot|apply)
   # sysctl files must be read with cat: a shell `read` fetches them byte by byte and truncates the value
   sstr "$(cat /proc/sys/vm/swappiness 2>/dev/null)"; SW1=$R
@@ -221,12 +232,19 @@ case "$CMD" in status|snapshot|apply)
   [ -n "$ZDEV" ] && [ -e "$ZDEV/back_writeback" ] && KWB=true
   [ -r /proc/crypto ] && grep -q zstd /proc/crypto 2>/dev/null && KZSTD=true
   SHEXE=$(readlink /proc/$$/exe 2>/dev/null); SHN=${SHEXE##*/}; [ -n "$SHN" ] || SHN=sh; sstr "$SHN"; SHN=$R
+  if [ -r "$STOCK_CONF" ]; then
+    SA=""; SB=""; SP=""
+    while IFS='=' read -r k v; do case "$k" in algorithm) SA=$v;; zramBytes) SB=$v;; zramSwapPriority) SP=$v;; esac; done < "$STOCK_CONF"
+    sstr "$SA"; SA=$R; nnum "$SB" 0; SB=$R; nint "$SP" 0; SP=$R
+    STOCK_JSON="{\"algorithm\":\"$SA\",\"zramBytes\":$SB,\"zramSwapPriority\":$SP}"
+  fi
 ;; esac
-status_json() { printf '{"schema":%s,"engine":{"name":"zswapmgr","version":"%s","readOnly":false},"ts":%s,"uptimeS":%s,' "$SCHEMA" "$VERSION" "$TS" "$UP"; printf '"device":{"model":"%s","board":"%s","androidSdk":%s,"kernel":"%s","magisk":"%s"},' "$MODEL" "$BOARD" "$SDK" "$KERNEL" "$MG"; printf '"ram":{"totalKb":%s,"freeKb":%s,"availableKb":%s,"buffersKb":%s,"cachedKb":%s,"dirtyKb":%s},' "$MT" "$MF" "$MA" "$MB" "$MC" "$MD"; printf '"zram":{"present":%s,"diskSizeBytes":%s,"backingDev":"%s","priority":%s,"ioActive":%s,"compression":{"current":"%s","supported":[%s]},"mmStat":{"origData":%s,"compData":%s,"memUsedTotal":%s,"memLimit":%s,"memUsedMax":%s,"samePages":%s,"pagesCompacted":%s,"hugePages":%s,"hugePagesSince":%s}},' "$ZPRESENT" "$ZDISK" "$ZBACK" "$ZPRIO" "$ZIOA" "$ZALGO" "$ZALGS" "$ZORIG" "$ZCOMP" "$ZUSEDTOTAL" "$ZLIM" "$ZUSEDMAX" "$ZSAME" "$ZPC" "$ZHP" "$ZHPS"; printf '"swaps":[%s],"sysctls":{"vm.swappiness":"%s","vm.vfs_cache_pressure":"%s","vm.watermark_scale_factor":"%s"},' "$SWAPS" "$SW1" "$SW2" "$SW3"; printf '"kernelFeatures":{"zram":%s,"zramWriteback":%s,"zstd":%s},"capabilities":{%s},"preflight":{%s},"warnings":[%s],"raw":{"scriptVersion":"%s","shell":"%s"}}\n' "$ZPRESENT" "$KWB" "$KZSTD" "$CAPABILITIES" "${PREFLIGHT:-}" "$WARN" "$VERSION" "$SHN"; }
+status_json() { printf '{"schema":%s,"engine":{"name":"zswapmgr","version":"%s","readOnly":false},"ts":%s,"uptimeS":%s,' "$SCHEMA" "$VERSION" "$TS" "$UP"; printf '"device":{"model":"%s","board":"%s","androidSdk":%s,"kernel":"%s","magisk":"%s"},' "$MODEL" "$BOARD" "$SDK" "$KERNEL" "$MG"; printf '"ram":{"totalKb":%s,"freeKb":%s,"availableKb":%s,"buffersKb":%s,"cachedKb":%s,"dirtyKb":%s},' "$MT" "$MF" "$MA" "$MB" "$MC" "$MD"; printf '"zram":{"present":%s,"diskSizeBytes":%s,"backingDev":"%s","priority":%s,"ioActive":%s,"compression":{"current":"%s","supported":[%s]},"mmStat":{"origData":%s,"compData":%s,"memUsedTotal":%s,"memLimit":%s,"memUsedMax":%s,"samePages":%s,"pagesCompacted":%s,"hugePages":%s,"hugePagesSince":%s}},' "$ZPRESENT" "$ZDISK" "$ZBACK" "$ZPRIO" "$ZIOA" "$ZALGO" "$ZALGS" "$ZORIG" "$ZCOMP" "$ZUSEDTOTAL" "$ZLIM" "$ZUSEDMAX" "$ZSAME" "$ZPC" "$ZHP" "$ZHPS"; printf '"swaps":[%s],"sysctls":{"vm.swappiness":"%s","vm.vfs_cache_pressure":"%s","vm.watermark_scale_factor":"%s"},' "$SWAPS" "$SW1" "$SW2" "$SW3"; printf '"kernelFeatures":{"zram":%s,"zramWriteback":%s,"zstd":%s},"capabilities":{%s},"preflight":{%s},"stock":%s,"warnings":[%s],"raw":{"scriptVersion":"%s","shell":"%s"}}\n' "$ZPRESENT" "$KWB" "$KZSTD" "$CAPABILITIES" "${PREFLIGHT:-}" "$STOCK_JSON" "$WARN" "$VERSION" "$SHN"; }
 
 plan_json() { active=false; echo "$SWAPS" | grep -q '"name":"/dev/zram' && active=true; printf '{"schema":%s,"engine":"%s","command":"%s","valid":true,"applySupported":true,"requiresConfirmation":"APPLY","plan":{"algorithm":"%s","zramSizeMiB":%s,"swapPath":"%s","swapSizeMiB":%s,"swapPriority":%s,"actions":["verify root, memory headroom and allowed filesystem","create/recreate disk swap and enable it as the temporary receiver","swapoff active zram only after disk swap is active","reset zram, set algorithm/disksize and swapon zram","keep writeback disabled automatically"],"activeZram":%s,"writeback":"not enabled automatically","priorityNote":"larger numeric priority is higher; use a lower value for disk fallback"}}\n' "$SCHEMA" "$VERSION" "$CMD" "$(str "$ALG")" "$ZMIB" "$(str "$SWAPPATH")" "$SMIB" "$SPRIO" "$active"; }
 
 case "$CMD" in
+  stock) if stock_save; then printf '{"schema":%s,"command":"stock","action":"save","algorithm":"%s","zramBytes":%s,"zramSwapPriority":%s}\n' "$SCHEMA" "$ZALGO" "$ZDISK" "$ZSWAP_PRIO"; else fail "cannot record stock zram settings (zram missing or storage unwritable)" 3; fi;;
   version) printf '{"schema":%s,"name":"zswapmgr","version":"%s","readOnly":false,"protocol":"status|preflight|plan|benchmark|snapshot|apply"}\n' "$SCHEMA" "$VERSION";;
   status) status_json;;
   preflight) printf '{"schema":%s,"engine":"%s","command":"preflight","readOnly":false,"preflight":{%s}}\n' "$SCHEMA" "$VERSION" "$PREFLIGHT"; log_event plan "preflight result=ok";;
@@ -240,6 +258,7 @@ case "$CMD" in
     [ -w "$ZDEV/reset" ] || fail "zram reset interface is unavailable; swap was not disabled"
     [ -w "$ZDEV/disksize" ] || fail "zram disksize interface is unavailable; swap was not disabled"
     mkdir -p "$BACKUP_DIR" 2>/dev/null || fail "cannot create module-owned backup directory"
+    [ -f "$STOCK_CONF" ] || stock_save
     BACKUP="$BACKUP_DIR/status-$TS.json"; status_json > "$BACKUP" 2>/dev/null || fail "cannot write status backup: $BACKUP"
     AVAILABLE_KB=$(num_or "$(mem MemAvailable)" 0); ORIG_KB=$((ZORIG / 1024)); REQUIRED_KB=$((ORIG_KB + 262144))
     if [ "$AVAILABLE_KB" -gt 0 ] && [ "$AVAILABLE_KB" -lt "$REQUIRED_KB" ]; then

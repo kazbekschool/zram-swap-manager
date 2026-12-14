@@ -8,7 +8,7 @@ if [ "$ARCH" = "x86" ] || [ "$ARCH" = "x86_64" ]; then
   abort "ZRAM Swap Manager supports ARM devices only."
 fi
 
-ui_print "- ZRAM Swap Manager v0.1.0-M5.7 (control app as system priv-app)"
+ui_print "- ZRAM Swap Manager v0.1.0-M5.8 (control app as system priv-app)"
 
 PKG=io.github.kazbekschool.zramswapmanager
 APK_DIR="$MODPATH/system/priv-app/ZramSwapManager"

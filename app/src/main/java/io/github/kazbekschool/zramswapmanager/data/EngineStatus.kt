@@ -68,6 +68,13 @@ data class SwapEntry(
 )
 
 @Serializable
+data class StockInfo(
+    val algorithm: String = "",
+    val zramBytes: Long = 0,
+    val zramSwapPriority: Long = 0,
+)
+
+@Serializable
 data class ToolCapability(val present: Boolean? = null, val path: String? = null, val executable: Boolean? = null)
 
 @Serializable
@@ -113,6 +120,7 @@ data class EngineStatus(
     val ram: RamInfo? = null,
     val zram: ZramInfo? = null,
     val swaps: List<SwapEntry> = emptyList(),
+    val stock: StockInfo? = null,
     val sysctls: Map<String, String> = emptyMap(),
     val kernelFeatures: Map<String, Boolean> = emptyMap(),
     val capabilities: Map<String, Boolean> = emptyMap(),

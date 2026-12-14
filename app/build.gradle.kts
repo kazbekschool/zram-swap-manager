@@ -12,8 +12,8 @@ android {
         applicationId = "io.github.kazbekschool.zramswapmanager"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
-        versionName = "0.1.0-M5.7"
+        versionCode = 12
+        versionName = "0.1.0-M5.8"
     }
 
     signingConfigs {

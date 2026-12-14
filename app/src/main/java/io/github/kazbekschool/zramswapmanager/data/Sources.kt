@@ -38,13 +38,13 @@ interface EngineOperations {
 object SwapControlValidation {
     val algorithms = setOf("lzo", "lz4", "zstd", "deflate", "842")
     private val path = Regex("^/(data/adb/zram-swap-manager/swap|data/local/tmp/zram-swap-manager)/[^/]+$")
-    private val logDir = Regex("^(/storage/emulated/0|/sdcard|/data/media/0|/data/adb/zram-swap-manager)(/[^/\\\\\"'`\$;|&<>*?]+)*$")
+    private val logDir = Regex("^(/storage/emulated/0|/storage/[0-9A-Fa-f]+-[0-9A-Fa-f-]+|/sdcard|/data/media/0|/data/adb/zram-swap-manager)(/[^/\\\\\"'`\$;|&<>*?]+)*$")
 
     /** "default" resets to /storage/emulated/0; otherwise only shared storage or the module-owned directory. */
     fun validateLogDir(path: String): String? = when {
         path == "default" -> null
         path.contains("..") -> "Путь не должен содержать .."
-        !logDir.matches(path.trimEnd('/')) -> "Папка логов: только /storage/emulated/0/…, /sdcard/…, /data/media/0/… или /data/adb/zram-swap-manager/… без спецсимволов"
+        !logDir.matches(path.trimEnd('/')) -> "Папка логов: только /storage/emulated/0/…, /storage/<карта>/…, /sdcard/… или /data/adb/zram-swap-manager/… без спецсимволов"
         else -> null
     }
 

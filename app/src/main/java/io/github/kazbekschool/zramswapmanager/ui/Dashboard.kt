@@ -3,6 +3,7 @@
 package io.github.kazbekschool.zramswapmanager.ui
 
 import android.app.Application
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column as VColumn
@@ -160,11 +161,11 @@ fun DashboardScreen() {
 @Composable
 private fun SettingsPane(state: UiState, vm: DashboardVM, onApply: () -> Unit) {
     var path by remember(state.snapshotPath) { mutableStateOf(state.snapshotPath) }
-    var algorithm by remember(state.algorithm) { mutableStateOf(state.algorithm) }
-    var zram by remember(state.zramSizeMiB) { mutableStateOf(state.zramSizeMiB) }
-    var swapPath by remember(state.swapPath) { mutableStateOf(state.swapPath) }
-    var swapSize by remember(state.swapSizeMiB) { mutableStateOf(state.swapSizeMiB) }
-    var priority by remember(state.swapPriority) { mutableStateOf(state.swapPriority) }
+    val algorithm = state.algorithm
+    val zram = state.zramSizeMiB
+    val swapPath = state.swapPath
+    val swapSize = state.swapSizeMiB
+    val priority = state.swapPriority
     var logDirInput by remember(state.logDir) { mutableStateOf(state.logDir ?: "/storage/emulated/0") }
     val clipboard = LocalClipboardManager.current
     val status = (state.result as? SourceResult.Ok)?.status
@@ -177,9 +178,15 @@ private fun SettingsPane(state: UiState, vm: DashboardVM, onApply: () -> Unit) {
     val swapNow = status?.swaps?.firstOrNull { it.name == swapPath.trim() }
     val unchanged = zramNow != null && zramMiB != null && swapMiB != null && prio != null && swapNow != null &&
         zramNow.compression?.current == algorithm.trim() &&
-        zramNow.diskSizeBytes == zramMiB * 1048576L &&
+        kotlin.math.abs(zramNow.diskSizeBytes - zramMiB * 1048576L) <= 1048576L &&
         kotlin.math.abs(swapNow.sizeKb - swapMiB * 1024L) <= 64L &&
         swapNow.priority == prio
+    val liveAlg = zramNow?.compression?.current?.takeIf { it.isNotBlank() }
+    val liveZramMiB = zramNow?.diskSizeBytes?.takeIf { it > 0 }?.let { (it + 524288L) / 1048576L }
+    val diskNow = status?.swaps?.firstOrNull { !it.name.contains("zram") }
+    val stock = status?.stock
+    val stockAlg = stock?.algorithm?.takeIf { it.isNotBlank() }
+    val stockMiB = stock?.zramBytes?.takeIf { it > 0 }?.let { ((it + 524288L) / 1048576L).toString() }
     val needKb = (zramNow?.mmStat?.origData ?: 0L) / 1024L + 262144L
     val availKb = status?.ram?.availableKb ?: 0L
     val lowMemory = status != null && availKb > 0 && availKb < needKb
@@ -197,7 +204,7 @@ private fun SettingsPane(state: UiState, vm: DashboardVM, onApply: () -> Unit) {
             Button(onClick = { vm.applyLogDir(logDirInput) }) { Text("Применить и скопировать лог") }
             TextButton(onClick = { vm.applyLogDir("default") }) { Text("По умолчанию") }
         }
-        Text("Можно указывать /storage/emulated/0/…, /sdcard/… или /data/adb/zram-swap-manager/…. Текущий лог копируется в новую папку; старый файл остаётся на месте.", style = MaterialTheme.typography.bodySmall)
+        Text("Можно указывать /storage/emulated/0/…, карту памяти /storage/XXXX-XXXX/…, /sdcard/… или /data/adb/zram-swap-manager/…. Текущий лог копируется в новую папку; старый файл остаётся на месте.", style = MaterialTheme.typography.bodySmall)
         Text("Ограниченный append-log: только запуск, операции и результаты; stdout целиком не записывается.", style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { vm.writeTestMarker() }) { Text("Записать тестовую отметку") }
@@ -211,15 +218,23 @@ private fun SettingsPane(state: UiState, vm: DashboardVM, onApply: () -> Unit) {
         Text("Benchmark читает только /proc и zram sysfs, максимум 10 секунд; swap не отключается.", style = MaterialTheme.typography.bodySmall)
         Text("Управление ZRAM и disk swap", style = MaterialTheme.typography.titleMedium)
         Text("Алгоритмы из status: ${supported.joinToString().ifBlank { "нет данных" }}", style = MaterialTheme.typography.bodySmall)
-        OutlinedTextField(algorithm, { algorithm = it }, label = { Text("Алгоритм") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(zram, { zram = it }, label = { Text("ZRAM MiB (256..8192)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(swapPath, { swapPath = it }, label = { Text("Путь disk swap") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(swapSize, { swapSize = it }, label = { Text("Disk swap MiB (128..8192)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(priority, { priority = it }, label = { Text("Приоритет") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(algorithm, { vm.updateForm(algorithm = it) }, label = { Text("Алгоритм") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        FieldHint(liveAlg ?: "—", "Сток", stockAlg) { vm.updateForm(algorithm = it) }
+        OutlinedTextField(zram, { vm.updateForm(zram = it) }, label = { Text("ZRAM MiB (256..8192)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        FieldHint(liveZramMiB?.let { "$it MiB" } ?: "—", "Сток", stockMiB) { vm.updateForm(zram = it) }
+        OutlinedTextField(swapPath, { vm.updateForm(swapPath = it) }, label = { Text("Путь disk swap") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        FieldHint(diskNow?.name ?: "disk swap не настроен", "По умолчанию", DEFAULT_SWAP_PATH) { vm.updateForm(swapPath = it) }
+        OutlinedTextField(swapSize, { vm.updateForm(swapSize = it) }, label = { Text("Disk swap MiB (128..8192)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        FieldHint(diskNow?.let { "${(it.sizeKb + 512L) / 1024L} MiB" } ?: "—", "По умолчанию", DEFAULT_SWAP_SIZE) { vm.updateForm(swapSize = it) }
+        OutlinedTextField(priority, { vm.updateForm(priority = it) }, label = { Text("Приоритет") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        FieldHint(diskNow?.priority?.toString() ?: "—", "По умолчанию", DEFAULT_SWAP_PRIORITY) { vm.updateForm(priority = it) }
+        if (diskNow == null) Text("Disk swap сейчас не настроен: Apply создаст его вместе с новыми параметрами zram (движок пока применяет их только вместе).", style = MaterialTheme.typography.labelSmall)
+        if (stock == null) Text("«Сток» — настройки ROM, которые модуль запоминает при загрузке; появятся после перезагрузки с этой версией модуля.", style = MaterialTheme.typography.labelSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { vm.setControlValues(algorithm, zram, swapPath, swapSize, priority); vm.planControl() }) { Text("Показать план") }
             Button(enabled = state.plan != null && state.mode == SourceMode.ENGINE && !unchanged, onClick = onApply) { Text("Apply") }
         }
+        TextButton(onClick = { vm.resetFormToLive() }) { Text("Подставить текущие значения") }
         if (unchanged) Text("Параметры совпадают с тем, что работает сейчас: применять нечего.", style = MaterialTheme.typography.bodySmall)
         else if (lowMemory) Text("Сейчас свободной памяти (${Format.kbHuman(availKb)}) меньше, чем нужно для безопасной миграции zram (${Format.kbHuman(needKb)}): движок, скорее всего, отклонит Apply. Надёжнее применять сразу после перезагрузки.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         state.plan?.let { Text(it, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
@@ -229,6 +244,24 @@ private fun SettingsPane(state: UiState, vm: DashboardVM, onApply: () -> Unit) {
             TextButton(onClick = { clipboard.setText(AnnotatedString(msg)) }) { Text("Копировать сообщение") }
         }
     } }
+}
+
+/** Small caption under a field: what is running now, and a tappable default/stock value to put back. */
+@Composable
+private fun FieldHint(now: String, defaultLabel: String, defaultValue: String?, onUse: (String) -> Unit) {
+    VColumn {
+        Text("Сейчас: $now", style = MaterialTheme.typography.labelSmall)
+        if (defaultValue != null) {
+            Text(
+                "$defaultLabel: $defaultValue  ↺ вернуть",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.clickable { onUse(defaultValue) },
+            )
+        } else {
+            Text("$defaultLabel: пока нет данных", style = MaterialTheme.typography.labelSmall)
+        }
+    }
 }
 
 @Composable
