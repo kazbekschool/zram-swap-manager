@@ -1,7 +1,7 @@
 #!/system/bin/sh
-# zswapmgr v0.1.0-M5.12 — fast status plus explicit, validated ZRAM/disk-swap control.
+# zswapmgr v0.1.0-M5.13 — fast status plus explicit, validated ZRAM/disk-swap control.
 SCHEMA=2
-VERSION="0.1.0-M5.12"
+VERSION="0.1.0-M5.13"
 ENGINE_DIR=/data/adb/zram-swap-manager
 BACKUP_DIR=$ENGINE_DIR/backups
 WARN=""
@@ -46,11 +46,14 @@ fs_of() {
   done < /proc/mounts
 }
 
+# Is $1 an active swap area? /proc/swaps lists the name in the FIRST column (line start), so compare that column exactly.
+swap_active() { awk -v p="$1" '$1==p {f=1} END {exit(f?0:1)}' "${PROC_SWAPS:-/proc/swaps}" 2>/dev/null; }
+
 # Turn off and detach everything that uses file $1 (direct swap and loop devices).
 swap_release() {
-  if grep -q "[[:space:]]$1[[:space:]]" /proc/swaps 2>/dev/null; then swapoff "$1" 2>/dev/null || return 1; fi
+  if swap_active "$1"; then swapoff "$1" 2>/dev/null || return 1; fi
   for LD in $(losetup -j "$1" 2>/dev/null | cut -d: -f1); do
-    if grep -q "^$LD[[:space:]]" /proc/swaps 2>/dev/null; then swapoff "$LD" 2>/dev/null || return 1; fi
+    if swap_active "$LD"; then swapoff "$LD" 2>/dev/null || return 1; fi
     losetup -d "$LD" >/dev/null 2>&1
   done
   return 0
@@ -381,7 +384,7 @@ case "$CMD" in
       # zram only: drop an unused leftover swap file of this module (they can be GiB in size).
       case "$SWAPPATH" in
         /data/adb/zram-swap-manager/swap/*|/data/local/tmp/zram-swap-manager/*)
-          if [ -f "$SWAPPATH" ] && ! grep -q "[[:space:]]$SWAPPATH[[:space:]]" /proc/swaps 2>/dev/null; then
+          if [ -f "$SWAPPATH" ] && ! swap_active "$SWAPPATH"; then
             swap_release "$SWAPPATH" && rm -f "$SWAPPATH" 2>/dev/null && APPLY_MSG="$APPLY_MSG; unused swap file removed"
           fi;;
       esac
