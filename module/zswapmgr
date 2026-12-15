@@ -1,7 +1,7 @@
 #!/system/bin/sh
-# zswapmgr v0.1.0-M5.11 — fast status plus explicit, validated ZRAM/disk-swap control.
+# zswapmgr v0.1.0-M5.12 — fast status plus explicit, validated ZRAM/disk-swap control.
 SCHEMA=2
-VERSION="0.1.0-M5.11"
+VERSION="0.1.0-M5.12"
 ENGINE_DIR=/data/adb/zram-swap-manager
 BACKUP_DIR=$ENGINE_DIR/backups
 WARN=""
@@ -79,6 +79,32 @@ swap_enable() {
   fi
   E2=$(swapon "$1" 2>&1) && return 0
   SWAP_ERR="${SWAP_ERR:+$SWAP_ERR | }$E2"
+  return 1
+}
+
+# Create the swap file: "fallocate" reserves the space without writing data (instant, no flash wear),
+# "dd" writes real blocks. Then format it.
+make_swapfile() {
+  rm -f "$SWAPPATH" 2>/dev/null
+  if [ "$1" = fallocate ]; then
+    command -v fallocate >/dev/null 2>&1 && fallocate -l "${SMIB}M" "$SWAPPATH" 2>/dev/null && [ -s "$SWAPPATH" ] || { rm -f "$SWAPPATH" 2>/dev/null; return 1; }
+  else
+    command -v dd >/dev/null 2>&1 || return 1
+    dd if=/dev/zero of="$SWAPPATH" bs=1M count="$SMIB" 2>/dev/null || { rm -f "$SWAPPATH" 2>/dev/null; return 1; }
+    sync 2>/dev/null || true
+  fi
+  chmod 600 "$SWAPPATH" 2>/dev/null && mkswap "$SWAPPATH" >/dev/null 2>&1
+}
+
+# Enable the formatted swap file directly; if the filesystem/kernel refuses it, through a loop device.
+# Sets SWAPDEV and SWAP_HOW on success, DIRECT_ERR and LERR on failure.
+try_swap_file() {
+  DIRECT_ERR=""; LERR=""; LOOPDEV=""; SWAPDEV=""; SWAP_HOW=""
+  if swap_enable "$SWAPPATH" "$SPRIO"; then SWAPDEV=$SWAPPATH; SWAP_HOW=direct; return 0; fi
+  DIRECT_ERR=$SWAP_ERR; SWAP_ERR=""
+  if LOOPDEV=$(loop_attach "$SWAPPATH") && swap_enable "$LOOPDEV" "$SPRIO"; then SWAPDEV=$LOOPDEV; SWAP_HOW="loop $LOOPDEV"; return 0; fi
+  LERR=${SWAP_ERR:-no usable loop device}
+  [ -n "$LOOPDEV" ] && losetup -d "$LOOPDEV" >/dev/null 2>&1
   return 1
 }
 # Log directory: only shared storage or the module-owned directory; no shell metacharacters.
@@ -290,7 +316,7 @@ case "$CMD" in status|snapshot|apply)
 status_json() { printf '{"schema":%s,"engine":{"name":"zswapmgr","version":"%s","readOnly":false},"ts":%s,"uptimeS":%s,' "$SCHEMA" "$VERSION" "$TS" "$UP"; printf '"device":{"model":"%s","board":"%s","androidSdk":%s,"kernel":"%s","magisk":"%s"},' "$MODEL" "$BOARD" "$SDK" "$KERNEL" "$MG"; printf '"ram":{"totalKb":%s,"freeKb":%s,"availableKb":%s,"buffersKb":%s,"cachedKb":%s,"dirtyKb":%s},' "$MT" "$MF" "$MA" "$MB" "$MC" "$MD"; printf '"zram":{"present":%s,"diskSizeBytes":%s,"backingDev":"%s","priority":%s,"ioActive":%s,"compression":{"current":"%s","supported":[%s]},"mmStat":{"origData":%s,"compData":%s,"memUsedTotal":%s,"memLimit":%s,"memUsedMax":%s,"samePages":%s,"pagesCompacted":%s,"hugePages":%s,"hugePagesSince":%s}},' "$ZPRESENT" "$ZDISK" "$ZBACK" "$ZPRIO" "$ZIOA" "$ZALGO" "$ZALGS" "$ZORIG" "$ZCOMP" "$ZUSEDTOTAL" "$ZLIM" "$ZUSEDMAX" "$ZSAME" "$ZPC" "$ZHP" "$ZHPS"; printf '"swaps":[%s],"sysctls":{"vm.swappiness":"%s","vm.vfs_cache_pressure":"%s","vm.watermark_scale_factor":"%s"},' "$SWAPS" "$SW1" "$SW2" "$SW3"; printf '"kernelFeatures":{"zram":%s,"zramWriteback":%s,"zstd":%s},"capabilities":{%s},"preflight":{%s},"stock":%s,"warnings":[%s],"raw":{"scriptVersion":"%s","shell":"%s"}}\n' "$ZPRESENT" "$KWB" "$KZSTD" "$CAPABILITIES" "${PREFLIGHT:-}" "$STOCK_JSON" "$WARN" "$VERSION" "$SHN"; }
 
 plan_json() { active=false;
-      if [ "$SMIB" -gt 0 ]; then PMODE=zram+disk; PACT='"verify root, memory headroom and allowed filesystem","create/recreate disk swap (direct, or through a loop device when the filesystem refuses swap files) and enable it as the temporary receiver","swapoff active zram only after disk swap is active","reset zram, set algorithm/disksize and swapon zram","keep writeback disabled automatically"'; else PMODE=zram-only; PACT='"verify root and memory headroom (all used zram pages must fit back into free RAM)","swapoff active zram","reset zram, set algorithm/disksize and swapon zram with an explicit priority","remove an unused leftover swap file of this module, if any","keep writeback disabled automatically"'; fi; echo "$SWAPS" | grep -q '"name":"/dev/zram' && active=true; printf '{"schema":%s,"engine":"%s","command":"%s","valid":true,"applySupported":true,"requiresConfirmation":"APPLY","plan":{"algorithm":"%s","zramSizeMiB":%s,"swapPath":"%s","swapSizeMiB":%s,"swapPriority":%s,"actions":[%s],"activeZram":%s,"writeback":"not enabled automatically","mode":"%s","priorityNote":"0..32767 is an explicit priority (larger is used first); a negative value means automatic lowest priority because the kernel cannot set negative priorities explicitly; zram is re-enabled with an explicit priority above the disk swap"}}\n' "$SCHEMA" "$VERSION" "$CMD" "$(str "$ALG")" "$ZMIB" "$(str "$SWAPPATH")" "$SMIB" "$SPRIO" "$PACT" "$active" "$PMODE"; }
+      if [ "$SMIB" -gt 0 ]; then PMODE=zram+disk; PACT='"verify root, memory headroom and allowed filesystem","create/recreate the swap file (fallocate first; direct swapon, then a loop device, then dd if the filesystem refuses it) and enable it as the temporary receiver","swapoff active zram only after disk swap is active","reset zram, set algorithm/disksize and swapon zram","keep writeback disabled automatically"'; else PMODE=zram-only; PACT='"verify root and memory headroom (all used zram pages must fit back into free RAM)","swapoff active zram","reset zram, set algorithm/disksize and swapon zram with an explicit priority","remove an unused leftover swap file of this module, if any","keep writeback disabled automatically"'; fi; echo "$SWAPS" | grep -q '"name":"/dev/zram' && active=true; printf '{"schema":%s,"engine":"%s","command":"%s","valid":true,"applySupported":true,"requiresConfirmation":"APPLY","plan":{"algorithm":"%s","zramSizeMiB":%s,"swapPath":"%s","swapSizeMiB":%s,"swapPriority":%s,"actions":[%s],"activeZram":%s,"writeback":"not enabled automatically","mode":"%s","priorityNote":"0..32767 is an explicit priority (larger is used first); a negative value means automatic lowest priority because the kernel cannot set negative priorities explicitly; zram is re-enabled with an explicit priority above the disk swap"}}\n' "$SCHEMA" "$VERSION" "$CMD" "$(str "$ALG")" "$ZMIB" "$(str "$SWAPPATH")" "$SMIB" "$SPRIO" "$PACT" "$active" "$PMODE"; }
 
 case "$CMD" in
   stock) if stock_save "$STOCK_SRC"; then printf '{"schema":%s,"command":"stock","action":"save","algorithm":"%s","zramBytes":%s,"zramSwapPriority":%s}\n' "$SCHEMA" "$ZALGO" "$ZDISK" "$ZSWAP_PRIO"; else fail "cannot record stock zram settings (zram missing or storage unwritable)" 3; fi;;
@@ -332,26 +358,22 @@ case "$CMD" in
       fs_of "$SWAPPATH"; FS=$FSTYPE; case "$FS" in vfat|exfat|fuse|fuseblk) fail "swap path is on unsupported filesystem $FS";; esac
       swap_release "$SWAPPATH" || fail "swapoff $SWAPPATH failed"
       rm -f "$SWAPPATH" 2>/dev/null || fail "cannot remove old swapfile"
-      # Real blocks, not fallocate: preallocated (unwritten) extents count as holes and swapon refuses them on f2fs.
-      command -v dd >/dev/null 2>&1 || fail "dd unavailable"
-      dd if=/dev/zero of="$SWAPPATH" bs=1M count="$SMIB" 2>/dev/null || { rm -f "$SWAPPATH"; fail "dd failed creating swapfile (not enough free space?)"; }
-      sync 2>/dev/null || true
-      chmod 600 "$SWAPPATH" 2>/dev/null || fail "chmod 600 failed"
+      # Cheapest first: fallocate (no data written, no flash wear). f2fs on 4.14 refuses such a file as a direct swap
+      # file ("swapfile has holes") but a loop device accepts it. Only if both refuse it, the file is rewritten with
+      # real blocks via dd.
       command -v mkswap >/dev/null 2>&1 || fail "mkswap unavailable"
-      mkswap "$SWAPPATH" >/dev/null 2>&1 || fail "mkswap failed"
       command -v swapon >/dev/null 2>&1 || fail "swapon unavailable"
-      if swap_enable "$SWAPPATH" "$SPRIO"; then
-        SWAPDEV=$SWAPPATH; APPLY_MSG="ZRAM and disk swap applied; swap was temporarily disabled during resize"
+      if make_swapfile fallocate && try_swap_file; then
+        APPLY_MSG="ZRAM and disk swap applied (swap file: fallocate, $SWAP_HOW); swap was temporarily disabled during resize"
       else
-        DIRECT_ERR=$SWAP_ERR; LOOPDEV=""
-        # The filesystem/kernel refuses direct swap files (f2fs on 4.14): back the swap with a loop device instead.
-        if LOOPDEV=$(loop_attach "$SWAPPATH") && swap_enable "$LOOPDEV" "$SPRIO"; then
-          SWAPDEV=$LOOPDEV; APPLY_MSG="ZRAM and disk swap (through loop device $LOOPDEV) applied; swap was temporarily disabled during resize"
+        FIRST="fallocate file: direct: ${DIRECT_ERR:-n/a} | loop: ${LERR:-n/a}"
+        swap_release "$SWAPPATH" >/dev/null 2>&1
+        make_swapfile dd || fail "cannot create swap file (not enough free space?); nothing was changed"
+        if try_swap_file; then
+          APPLY_MSG="ZRAM and disk swap applied (swap file: dd, $SWAP_HOW); swap was temporarily disabled during resize"
         else
-          LERR=${SWAP_ERR:-no usable loop device}
-          [ -n "$LOOPDEV" ] && losetup -d "$LOOPDEV" >/dev/null 2>&1
           rm -f "$SWAPPATH" 2>/dev/null
-          fail "swapon failed for $SWAPPATH; direct: ${DIRECT_ERR:-no error text} | loop: $LERR [fs=${FS:-?} kernel=$KERNEL dmesg=$(dmesg 2>/dev/null | grep -i -E 'swap|f2fs|loop' | tail -n 2 | tr '\n' ' ')]; nothing was changed, use disk swap size 0 for zram only"
+          fail "swapon failed for $SWAPPATH; $FIRST; dd file: direct: ${DIRECT_ERR:-n/a} | loop: ${LERR:-n/a} [fs=${FS:-?} kernel=$KERNEL dmesg=$(dmesg 2>/dev/null | grep -i -E 'swap|f2fs|loop' | tail -n 2 | tr '\n' ' ')]; nothing was changed, use disk swap size 0 for zram only"
         fi
       fi
       DISKSWAP=true
