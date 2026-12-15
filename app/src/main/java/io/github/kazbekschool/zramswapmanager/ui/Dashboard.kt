@@ -189,6 +189,11 @@ private fun SettingsPane(state: UiState, vm: DashboardVM, onApply: () -> Unit) {
     val diskNow = status?.swaps?.firstOrNull { !it.name.contains("zram") }
     val stock = status?.stock
     val stockAlg = stock?.algorithm?.takeIf { it.isNotBlank() }
+    val zramSwap = status?.swaps?.firstOrNull { it.name.contains("zram") }
+    val stockNote = stock?.takeIf { it.capturedAt > 0 }?.let {
+        val src = when (it.source) { "boot" -> "при загрузке"; "apply" -> "перед первым Apply"; else -> "вручную" }
+        "Сток запомнен $src, ${java.text.SimpleDateFormat("dd.MM HH:mm", java.util.Locale.getDefault()).format(java.util.Date(it.capturedAt * 1000L))}."
+    }
     val stockMiB = stock?.zramBytes?.takeIf { it > 0 }?.let { ((it + 524288L) / 1048576L).toString() }
     val needKb = (zramNow?.mmStat?.origData ?: 0L) / 1024L + 262144L
     val availKb = status?.ram?.availableKb ?: 0L
@@ -232,12 +237,15 @@ private fun SettingsPane(state: UiState, vm: DashboardVM, onApply: () -> Unit) {
         AlgorithmHelp(supported)
         OutlinedTextField(zram, { vm.updateForm(zram = it) }, label = { Text("ZRAM MiB (256..8192)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         FieldHint(liveZramMiB?.let { "$it MiB" } ?: "—", "Сток", stockMiB) { vm.updateForm(zram = it) }
+        Text("Приоритет zram swap: ${zramSwap?.priority?.toString() ?: "—"}" + (stock?.let { " · сток: ${it.zramSwapPriority}" } ?: ""), style = MaterialTheme.typography.labelSmall)
+        stockNote?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
         OutlinedTextField(swapPath, { vm.updateForm(swapPath = it) }, label = { Text("Путь disk swap") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         FieldHint(diskNow?.name ?: "disk swap не настроен", "По умолчанию", DEFAULT_SWAP_PATH) { vm.updateForm(swapPath = it) }
         OutlinedTextField(swapSize, { vm.updateForm(swapSize = it) }, label = { Text("Disk swap MiB (128..8192)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         FieldHint(diskNow?.let { "${(it.sizeKb + 512L) / 1024L} MiB" } ?: "—", "По умолчанию", DEFAULT_SWAP_SIZE) { vm.updateForm(swapSize = it) }
         OutlinedTextField(priority, { vm.updateForm(priority = it) }, label = { Text("Приоритет") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         FieldHint(diskNow?.priority?.toString() ?: "—", "По умолчанию", DEFAULT_SWAP_PRIORITY) { vm.updateForm(priority = it) }
+        Text("Приоритет disk swap: 0…32767 — явный (больше = используется раньше); отрицательное значение = автоматический, самый низкий: ядро не умеет задавать отрицательные приоритеты явно. После Apply zram получает явный приоритет выше disk swap.", style = MaterialTheme.typography.labelSmall)
         if (diskNow == null) Text("Disk swap сейчас не настроен: Apply создаст его вместе с новыми параметрами zram (движок пока применяет их только вместе).", style = MaterialTheme.typography.labelSmall)
         if (stock == null) Text("«Сток» — настройки ROM, которые модуль запоминает при загрузке; появятся после перезагрузки с этой версией модуля.", style = MaterialTheme.typography.labelSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

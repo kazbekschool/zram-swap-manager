@@ -72,6 +72,8 @@ data class StockInfo(
     val algorithm: String = "",
     val zramBytes: Long = 0,
     val zramSwapPriority: Long = 0,
+    val capturedAt: Long = 0,
+    val source: String = "",
 )
 
 @Serializable

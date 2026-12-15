@@ -11,8 +11,6 @@ CLEAN_LOG=/data/adb/zram-swap-manager-cleanup.log
   sh "$MODDIR/zswapmgr" version
 } > "$LOG" 2>&1
 chmod 0640 "$LOG"
-# Remember the ROM's own zram setup (nothing has been applied yet this boot) for the UI's "stock" hints.
-sh "$MODDIR/zswapmgr" stock save >/dev/null 2>&1 || true
 sh "$MODDIR/zswapmgr" log module_startup "service ready" >/dev/null 2>&1 || true
 
 # Background, best effort: a leftover user-installed copy (/data/app) from the
@@ -22,6 +20,9 @@ sh "$MODDIR/zswapmgr" log module_startup "service ready" >/dev/null 2>&1 || true
   i=0
   while [ "$(getprop sys.boot_completed)" != 1 ] && [ "$i" -lt 150 ]; do sleep 2; i=$((i+1)); done
   sleep 5
+  # Remember the ROM's own zram setup once boot has settled (nothing has been applied yet this boot).
+  sleep 20
+  sh "$MODDIR/zswapmgr" stock save boot >/dev/null 2>&1 || true
   case "$(pm path "$PACKAGE" 2>/dev/null | head -n 1)" in
     package:/data/app/*)
       {
