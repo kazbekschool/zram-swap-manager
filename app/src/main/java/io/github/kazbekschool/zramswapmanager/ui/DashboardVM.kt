@@ -29,7 +29,7 @@ const val KEY_SWAP_PATH = "swap_path"
 const val KEY_SWAP_SIZE = "swap_size"
 const val KEY_SWAP_PRIORITY = "swap_priority"
 const val DEFAULT_SWAP_PATH = "/data/adb/zram-swap-manager/swap/swapfile"
-const val DEFAULT_SWAP_SIZE = "1024"
+const val DEFAULT_SWAP_SIZE = "0"
 const val DEFAULT_SWAP_PRIORITY = "-3"
 const val PROJECT_LOG_PATH = "/storage/emulated/0/ZRAM_and_SWAP_project.log"
 
@@ -85,7 +85,7 @@ class DashboardVM(private val demo: StatusSource, private val root: StatusSource
             algorithm = z?.compression?.current?.takeIf { it.isNotBlank() } ?: cur.algorithm,
             zramSizeMiB = z?.diskSizeBytes?.takeIf { it > 0 }?.let { ((it + 524288L) / 1048576L).toString() } ?: cur.zramSizeMiB,
             swapPath = disk?.name ?: cur.swapPath,
-            swapSizeMiB = disk?.let { ((it.sizeKb + 512L) / 1024L).toString() } ?: cur.swapSizeMiB,
+            swapSizeMiB = disk?.let { ((it.sizeKb + 512L) / 1024L).toString() } ?: "0",
             swapPriority = disk?.priority?.toString() ?: cur.swapPriority,
         )
     }

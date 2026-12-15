@@ -51,7 +51,7 @@ object SwapControlValidation {
     fun validate(request: SwapControlRequest): String? = when {
         request.algorithm !in algorithms -> "Неподдерживаемый алгоритм"
         request.zramSizeMiB !in 256..8192 -> "Размер ZRAM должен быть 256..8192 MiB"
-        request.swapSizeMiB !in 128..8192 -> "Размер disk swap должен быть 128..8192 MiB"
+        request.swapSizeMiB != 0 && request.swapSizeMiB !in 128..8192 -> "Размер disk swap: 0 (не использовать) или 128..8192 MiB"
         !path.matches(request.swapPath) || request.swapPath.contains("..") || request.swapPath.any { it == ' ' || it == ';' || it == '|' || it == '&' || it == '`' || it == '$' } -> "Путь swapfile разрешён только в module-owned каталогах"
         request.swapPriority !in -32768..32767 -> "Приоритет должен быть -32768..32767"
         else -> null
@@ -238,7 +238,7 @@ class RootEngineSource(
             "--swap-path ${quote(request.swapPath)} --swap-size-mib ${request.swapSizeMiB} " +
             "--swap-priority ${request.swapPriority}"
         val confirmation = if (name == "apply") " --confirm APPLY" else ""
-        val timeout = if (name == "apply") 60_000L else timeoutMs
+        val timeout = if (name == "apply") 300_000L else timeoutMs
         return runBlockingCommand("sh ${quote(enginePath())} $name $args$confirmation", timeout)
     }
 

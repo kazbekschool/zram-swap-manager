@@ -8,6 +8,10 @@ import org.junit.Test
 
 class SwapControlValidationTest {
     private val valid = SwapControlRequest("lz4", 2048, "/data/adb/zram-swap-manager/swap/swapfile", 1024, 10)
+    @Test fun diskSwapSizeZeroMeansZramOnly() {
+        assertNull(SwapControlValidation.validate(valid.copy(swapSizeMiB = 0)))
+        assertNotNull(SwapControlValidation.validate(valid.copy(swapSizeMiB = 127)))
+    }
     @Test fun acceptsBoundedRequest() { assertNull(SwapControlValidation.validate(valid)) }
     @Test fun rejectsOutOfRangeSizes() { assertNotNull(SwapControlValidation.validate(valid.copy(zramSizeMiB = 255))); assertNotNull(SwapControlValidation.validate(valid.copy(swapSizeMiB = 8193))) }
     @Test fun logDirAcceptsSdCardAndSharedStorage() {
