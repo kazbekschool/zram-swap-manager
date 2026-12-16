@@ -236,6 +236,7 @@ private fun SettingsPane(state: UiState, vm: DashboardVM, onApply: () -> Unit) {
         AlgorithmHelp(supported)
         OutlinedTextField(zram, { vm.updateForm(zram = it) }, label = { Text("ZRAM MiB (256..8192)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         FieldHint(liveZramMiB?.let { "$it MiB" } ?: "—", "Сток", stockMiB) { vm.updateForm(zram = it) }
+        if (status != null && zramNow?.present == true && zramSwap == null) Text("Внимание: zram сейчас НЕ используется как swap. Повторите Apply или перезагрузите телефон (после перезагрузки вернётся штатный zram).", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
         Text("Приоритет zram swap: ${zramSwap?.priority?.toString() ?: "—"}" + (stock?.let { " · сток: ${it.zramSwapPriority}" } ?: ""), style = MaterialTheme.typography.labelSmall)
         stockNote?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
         OutlinedTextField(swapPath, { vm.updateForm(swapPath = it) }, label = { Text("Путь disk swap") }, singleLine = true, modifier = Modifier.fillMaxWidth())

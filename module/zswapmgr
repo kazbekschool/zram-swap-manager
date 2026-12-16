@@ -1,7 +1,7 @@
 #!/system/bin/sh
-# zswapmgr v0.1.0-M5.13 — fast status plus explicit, validated ZRAM/disk-swap control.
+# zswapmgr v0.1.0-M5.14 — fast status plus explicit, validated ZRAM/disk-swap control.
 SCHEMA=2
-VERSION="0.1.0-M5.13"
+VERSION="0.1.0-M5.14"
 ENGINE_DIR=/data/adb/zram-swap-manager
 BACKUP_DIR=$ENGINE_DIR/backups
 WARN=""
@@ -44,6 +44,14 @@ fs_of() {
       if [ "${#m}" -ge "${#FSBEST}" ]; then FSBEST=$m; FSTYPE=$f; fi
     fi
   done < /proc/mounts
+}
+
+# bytes -> KiB without shell arithmetic: Android's mksh does 32-bit math, so values above 2 GiB wrap around.
+# On any failure the result is huge, which makes the memory-headroom check refuse rather than pass.
+bytes_to_kib() {
+  case "$1" in ''|*[!0-9]*) R=999999999; return 0;; esac
+  R=$(awk -v b="$1" 'BEGIN { printf "%d", b / 1024 }' 2>/dev/null)
+  case "$R" in ''|*[!0-9]*) R=999999999;; esac
 }
 
 # Is $1 an active swap area? /proc/swaps lists the name in the FIRST column (line start), so compare that column exactly.
@@ -109,6 +117,28 @@ try_swap_file() {
   LERR=${SWAP_ERR:-no usable loop device}
   [ -n "$LOOPDEV" ] && losetup -d "$LOOPDEV" >/dev/null 2>&1
   return 1
+}
+
+# Reset zram and configure algorithm $1 and size $2 (bytes). Every sysfs write reports the kernel's own error text in ZERR.
+zram_setup() {
+  ZERR=""
+  ZE=$({ printf '1' > "$ZDEV/reset"; } 2>&1) || { ZERR="reset: ${ZE:-failed}"; return 1; }
+  if [ -w "$ZDEV/comp_algorithm" ]; then
+    ZE=$({ printf '%s' "$1" > "$ZDEV/comp_algorithm"; } 2>&1) || { ZERR="comp_algorithm=$1: ${ZE:-rejected}"; return 1; }
+  elif [ "$ZALGO" != "$1" ]; then
+    ZERR="comp_algorithm is not writable while zram is inactive"; return 1
+  fi
+  ZE=$({ printf '%s' "$2" > "$ZDEV/disksize"; } 2>&1) || { ZERR="disksize=$2 algorithm=$1: ${ZE:-rejected by the kernel}"; return 1; }
+  return 0
+}
+
+# Format and enable the configured zram as swap (a freshly reset zram has no swap signature).
+zram_enable() {
+  ZSWAPDEV=/dev/block/zram0; [ -e "$ZSWAPDEV" ] || ZSWAPDEV="$ZDEV"
+  command -v mkswap >/dev/null 2>&1 || { ZERR="mkswap unavailable"; return 1; }
+  ZE=$(mkswap "$ZSWAPDEV" 2>&1) || { ZERR="mkswap: $ZE"; return 1; }
+  swap_enable "$ZSWAPDEV" "$ZNEW" || { ZERR="swapon: ${SWAP_ERR:-no error text}"; return 1; }
+  return 0
 }
 # Log directory: only shared storage or the module-owned directory; no shell metacharacters.
 valid_log_dir() {
@@ -346,7 +376,7 @@ case "$CMD" in
       fail "cannot write status backup: $BACKUP (rc=$BRC size=${BSZ:-none} json=${#BJSON}B err=${EMSG:-none} who=$(id 2>/dev/null | cut -c1-70))"
     fi
     rm -f "$BACKUP.err" 2>/dev/null
-    AVAILABLE_KB=$(num_or "$(mem MemAvailable)" 0); ORIG_KB=$((ZORIG / 1024)); REQUIRED_KB=$((ORIG_KB + 262144))
+    AVAILABLE_KB=$(num_or "$(mem MemAvailable)" 0); bytes_to_kib "$ZORIG"; ORIG_KB=$R; REQUIRED_KB=$((ORIG_KB + 262144))
     if [ "$AVAILABLE_KB" -gt 0 ] && [ "$AVAILABLE_KB" -lt "$REQUIRED_KB" ]; then
       sync 2>/dev/null || true
       printf '3' > /proc/sys/vm/drop_caches 2>/dev/null || true
@@ -391,15 +421,22 @@ case "$CMD" in
     fi
     if [ "$DISKSWAP" = true ]; then FAILTAIL="disk swap remains active"; else FAILTAIL="zram swap is OFF now (apply again or reboot)"; fi
     if awk '$1 ~ /zram/ {found=1} END {exit(found ? 0 : 1)}' /proc/swaps 2>/dev/null; then swapoff /dev/block/zram0 2>/dev/null || swapoff "$ZDEV" 2>/dev/null || fail "swapoff active zram failed (not enough free memory to take its pages back?); zram was not changed"; fi
-    printf '1' > "$ZDEV/reset" 2>/dev/null || fail "zram reset failed; $FAILTAIL"
-    if [ -w "$ZDEV/comp_algorithm" ]; then printf '%s' "$ALG" > "$ZDEV/comp_algorithm" 2>/dev/null || fail "kernel rejected compression algorithm $ALG; $FAILTAIL"; else [ "$ZALGO" = "$ALG" ] || fail "zram comp_algorithm is not writable while inactive; disk swap remains active"; fi
-    ZBYTES=$((ZMIB * 1048576)); printf '%s' "$ZBYTES" > "$ZDEV/disksize" 2>/dev/null || fail "kernel rejected zram disksize; $FAILTAIL"
-    ZSWAPDEV=/dev/block/zram0; [ -e "$ZSWAPDEV" ] || ZSWAPDEV="$ZDEV"
-    # A freshly reset zram has no swap signature: it must be formatted before swapon.
-    command -v mkswap >/dev/null 2>&1 || fail "mkswap unavailable; $FAILTAIL"
-    MKE=$(mkswap "$ZSWAPDEV" 2>&1) || fail "mkswap zram failed: $MKE; $FAILTAIL"
+    ZSIZE="${ZMIB}M"
     ZNEW=100; [ "$SPRIO" -ge 100 ] 2>/dev/null && ZNEW=$((SPRIO + 1)); [ "$ZNEW" -le 32767 ] || ZNEW=32767
-    swap_enable "$ZSWAPDEV" "$ZNEW" || fail "swapon zram failed: ${SWAP_ERR:-no error text}; $FAILTAIL"
+    OLD_ALG=$ZALGO; OLD_BYTES=$ZDISK; ZFAIL=""
+    if ! zram_setup "$ALG" "$ZSIZE"; then ZFAIL=$ZERR
+    elif ! zram_enable; then ZFAIL=$ZERR; fi
+    if [ -n "$ZFAIL" ]; then
+      # Never leave the phone without zram: put the previous settings back.
+      case "$OLD_BYTES" in ''|*[!0-9]*|0) OLD_OK=false;; *) OLD_OK=true;; esac   # string test: numeric tests wrap above 2 GiB
+      if [ "$OLD_OK" = true ] && [ -n "$OLD_ALG" ] && [ "$OLD_ALG" != unknown ] && zram_setup "$OLD_ALG" "$OLD_BYTES" && zram_enable; then
+        ROLL="zram was restored to its previous settings ($OLD_ALG, $OLD_BYTES bytes)"
+      else
+        ROLL="restoring the previous zram settings failed${ZERR:+ ($ZERR)}; $FAILTAIL"
+      fi
+      [ "$DISKSWAP" = true ] && ROLL="$ROLL; the new disk swap stays active"
+      fail "zram setup failed: $ZFAIL; $ROLL"
+    fi
     printf '{"schema":%s,"engine":"%s","command":"apply","applied":true,"backup":"%s","writebackEnabled":false,"message":"%s"}\n' "$SCHEMA" "$VERSION" "$(str "$BACKUP")" "$APPLY_MSG"; log_event apply "result=ok";;
 esac
 exit 0
