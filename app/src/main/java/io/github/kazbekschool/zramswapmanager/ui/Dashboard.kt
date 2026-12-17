@@ -194,6 +194,12 @@ private fun SettingsPane(state: UiState, vm: DashboardVM, onApply: () -> Unit) {
         "Сток запомнен $src, ${java.text.SimpleDateFormat("dd.MM HH:mm", java.util.Locale.getDefault()).format(java.util.Date(it.capturedAt * 1000L))}."
     }
     val stockMiB = stock?.zramBytes?.takeIf { it > 0 }?.let { ((it + 524288L) / 1048576L).toString() }
+    val bootNow = status?.bootApply?.takeIf { it.enabled }
+    val bootMatches = bootNow != null && zramMiB != null && swapMiB != null && prio != null &&
+        bootNow.algorithm == algorithm.trim() && bootNow.zramSizeMiB == zramMiB && bootNow.swapSizeMiB == swapMiB &&
+        (swapMiB == 0L || (bootNow.swapPath == swapPath.trim() && bootNow.swapPriority == prio))
+    // Nothing to apply only when the running state AND (if "apply at boot" is ticked) the saved boot setting already match.
+    val nothingToDo = unchanged && (!state.persistBoot || bootMatches)
     val needKb = (zramNow?.mmStat?.origData ?: 0L) / 1024L + 262144L
     val availKb = status?.ram?.availableKb ?: 0L
     val lowMemory = status != null && availKb > 0 && availKb < needKb
@@ -250,10 +256,20 @@ private fun SettingsPane(state: UiState, vm: DashboardVM, onApply: () -> Unit) {
         if (stock == null) Text("«Сток» — настройки ROM, которые модуль запоминает при загрузке; появятся после перезагрузки с этой версией модуля.", style = MaterialTheme.typography.labelSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { vm.setControlValues(algorithm, zram, swapPath, swapSize, priority); vm.planControl() }) { Text("Показать план") }
-            Button(enabled = state.plan != null && state.mode == SourceMode.ENGINE && !unchanged, onClick = onApply) { Text("Apply") }
+            Button(enabled = state.plan != null && state.mode == SourceMode.ENGINE && !nothingToDo, onClick = onApply) { Text("Apply") }
         }
         TextButton(onClick = { vm.resetFormToLive() }) { Text("Подставить текущие значения") }
-        if (unchanged) Text("Параметры совпадают с тем, что работает сейчас: применять нечего.", style = MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            androidx.compose.material3.Checkbox(checked = state.persistBoot, onCheckedChange = { vm.setPersist(it) })
+            Text("Применять при каждой загрузке", style = MaterialTheme.typography.bodyMedium)
+        }
+        if (bootNow != null) {
+            Text("Автоприменение включено: ${bootNow.algorithm}, zram ${bootNow.zramSizeMiB} МиБ, disk swap ${if (bootNow.swapSizeMiB == 0L) "нет" else "${bootNow.swapSizeMiB} МиБ"}.", style = MaterialTheme.typography.labelSmall)
+            TextButton(onClick = { vm.clearPersist() }) { Text("Отключить автоприменение") }
+        } else {
+            Text("Автоприменение выключено: после перезагрузки вернётся штатный zram. Apply без галочки действует только до перезагрузки.", style = MaterialTheme.typography.labelSmall)
+        }
+        if (nothingToDo) Text("Параметры совпадают с тем, что работает сейчас: применять нечего.", style = MaterialTheme.typography.bodySmall)
         else if (lowMemory) Text("Сейчас свободной памяти (${Format.kbHuman(availKb)}) меньше, чем нужно для безопасной миграции zram (${Format.kbHuman(needKb)}): движок, скорее всего, отклонит Apply. Надёжнее применять сразу после перезагрузки.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         state.plan?.let { Text(it, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
         Text("Apply требует точного подтверждения APPLY; writeback не включается автоматически.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)

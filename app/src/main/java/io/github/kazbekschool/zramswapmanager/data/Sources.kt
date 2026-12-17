@@ -33,10 +33,11 @@ interface EngineOperations {
     suspend fun apply(request: SwapControlRequest): EngineCommandResult
     suspend fun logDirGet(): EngineCommandResult
     suspend fun logDirSet(path: String): EngineCommandResult
+    suspend fun persistClear(): EngineCommandResult
 }
 
 object SwapControlValidation {
-    val algorithms = setOf("lzo", "lz4", "zstd", "deflate", "842")
+    val algorithms = setOf("lzo", "lzo-rle", "lz4", "lz4hc", "zstd", "deflate", "842")
     private val path = Regex("^/(data/adb/zram-swap-manager/swap|data/local/tmp/zram-swap-manager)/[^/]+$")
     private val logDir = Regex("^(/storage/emulated/0|/storage/[0-9A-Fa-f]+-[0-9A-Fa-f-]+|/sdcard|/data/media/0|/data/adb/zram-swap-manager)(/[^/\\\\\"'`\$;|&<>*?]+)*$")
 
@@ -237,7 +238,7 @@ class RootEngineSource(
         val args = "--algorithm ${quote(request.algorithm)} --zram-size-mib ${request.zramSizeMiB} " +
             "--swap-path ${quote(request.swapPath)} --swap-size-mib ${request.swapSizeMiB} " +
             "--swap-priority ${request.swapPriority}"
-        val confirmation = if (name == "apply") " --confirm APPLY" else ""
+        val confirmation = if (name == "apply") (if (request.persist) " --persist" else "") + " --confirm APPLY" else ""
         val timeout = if (name == "apply") 300_000L else timeoutMs
         return runBlockingCommand("sh ${quote(enginePath())} $name $args$confirmation", timeout)
     }
@@ -249,6 +250,8 @@ class RootEngineSource(
         return r?.let { EngineCommandResult(it.code, it.out, it.err, elapsed) }
             ?: EngineCommandResult(-1, "", "timeout", elapsed)
     }
+
+    override suspend fun persistClear(): EngineCommandResult = command("sh ${quote(enginePath())} persist clear", timeoutMs)
 
     override suspend fun logDirGet(): EngineCommandResult = command("sh ${quote(enginePath())} logdir get", timeoutMs)
 

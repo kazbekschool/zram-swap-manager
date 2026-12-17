@@ -1,7 +1,7 @@
 #!/system/bin/sh
-# zswapmgr v0.1.0-M5.14 — fast status plus explicit, validated ZRAM/disk-swap control.
+# zswapmgr v0.1.0-M5.15 — fast status plus explicit, validated ZRAM/disk-swap control.
 SCHEMA=2
-VERSION="0.1.0-M5.14"
+VERSION="0.1.0-M5.15"
 ENGINE_DIR=/data/adb/zram-swap-manager
 BACKUP_DIR=$ENGINE_DIR/backups
 WARN=""
@@ -10,7 +10,7 @@ num_or() { case "$1" in ''|*[!0-9]*) printf '%s' "$2";; *) printf '%s' "$1";; es
 warn() { [ -z "$WARN" ] && WARN="\"$(str "$1")\"" || WARN="$WARN,\"$(str "$1")\""; }
 fail() { echo "zswapmgr: $1" >&2; exit "${2:-3}"; }
 mem() { awk -v k="$1:" '$1==k {print $2; exit}' /proc/meminfo 2>/dev/null; }
-valid_alg() { case "$1" in lzo|lz4|zstd|deflate|842) return 0;; *) return 1;; esac; }
+valid_alg() { case "$1" in lzo|lzo-rle|lz4|lz4hc|zstd|deflate|842) return 0;; *) return 1;; esac; }
 valid_mib() { case "$1" in ''|*[!0-9]*) return 1;; esac; [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; }
 valid_swap_path() {
   case "$1" in
@@ -28,6 +28,17 @@ LOG_PRIMARY=$DEFAULT_LOG_PRIMARY
 LOG_FALLBACK=$ENGINE_DIR/$LOG_NAME
 LOGDIR_CONF=$ENGINE_DIR/logdir.conf
 STOCK_CONF=$ENGINE_DIR/stock.conf
+BOOT_CONF=$ENGINE_DIR/boot.conf
+# "Apply at every boot": the settings saved by `apply --persist`, replayed by bootapply.sh after each boot.
+boot_json() {
+  BOOT_JSON=null
+  [ -r "$BOOT_CONF" ] || return 0
+  BE=""; BA=""; BZ=""; BP=""; BS=""; BR=""
+  while IFS='=' read -r k v; do case "$k" in enabled) BE=$v;; algorithm) BA=$v;; zramSizeMiB) BZ=$v;; swapPath) BP=$v;; swapSizeMiB) BS=$v;; swapPriority) BR=$v;; esac; done < "$BOOT_CONF"
+  sstr "$BA"; BA=$R; sstr "$BP"; BP=$R; nnum "$BZ" 0; BZ=$R; nnum "$BS" 0; BS=$R; nint "$BR" 0; BR=$R
+  if [ "$BE" = 1 ]; then BEN=true; else BEN=false; fi
+  BOOT_JSON="{\"enabled\":$BEN,\"algorithm\":\"$BA\",\"zramSizeMiB\":$BZ,\"swapPath\":\"$BP\",\"swapSizeMiB\":$BS,\"swapPriority\":$BR}"
+}
 # Records the ROM's own zram setup (as found at boot, before any apply) so the UI can offer "back to stock".
 stock_save() {
   [ "$ZPRESENT" = true ] && [ "$ZALGO" != unknown ] || return 1
@@ -171,7 +182,7 @@ log_event() {
 [ "$1" = log ] && { shift; [ "$#" -ge 1 ] || fail "log requires event" 2; log_event "$@"; exit 0; }
 
 CMD=${1:-status}; shift 2>/dev/null || true
-case "$CMD" in version|status|json|preflight|plan|benchmark|snapshot|apply|logdir|stock) ;; *) fail "usage: zswapmgr status|preflight|plan|benchmark [seconds]|snapshot <path>|plan --algorithm <alg> --zram-size-mib <n> --swap-path <path> --swap-size-mib <n> --swap-priority <n>|apply ... --confirm APPLY" 2;; esac
+case "$CMD" in version|status|json|preflight|plan|benchmark|snapshot|apply|logdir|stock|persist) ;; *) fail "usage: zswapmgr status|preflight|plan|benchmark [seconds]|snapshot <path>|plan --algorithm <alg> --zram-size-mib <n> --swap-path <path> --swap-size-mib <n> --swap-priority <n>|apply ... --confirm APPLY" 2;; esac
 [ "$CMD" = json ] && CMD=status
 
 BENCH_ARG="3"
@@ -184,6 +195,9 @@ elif [ "$CMD" = stock ]; then
   STOCK_ACTION=${1:-save}; [ "$#" -ge 1 ] && shift
   STOCK_SRC=${1:-manual}; [ "$#" -ge 1 ] && shift
   [ "$STOCK_ACTION" = save ] || fail "usage: zswapmgr stock save" 2
+elif [ "$CMD" = persist ]; then
+  PERSIST_ACTION=${1:-get}; [ "$#" -ge 1 ] && shift
+  case "$PERSIST_ACTION" in get|clear) ;; *) fail "usage: zswapmgr persist get|clear" 2;; esac
 elif [ "$CMD" = logdir ]; then
   LD_ACTION=${1:-get}; LD_ARG=""
   [ "$#" -ge 1 ] && shift
@@ -199,7 +213,7 @@ elif [ "$CMD" = snapshot ]; then
 fi
 
 # Plan/apply arguments are parsed before any operation. No free-form command reaches a shell.
-ALG=""; ZMIB=""; SWAPPATH=""; SMIB=""; SPRIO=""; CONFIRM=""
+ALG=""; ZMIB=""; SWAPPATH=""; SMIB=""; SPRIO=""; CONFIRM=""; PERSIST=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --algorithm) [ "$#" -ge 2 ] || fail "--algorithm requires a value" 2; ALG=$2; shift 2;;
@@ -207,13 +221,14 @@ while [ "$#" -gt 0 ]; do
     --swap-path) [ "$#" -ge 2 ] || fail "--swap-path requires a value" 2; SWAPPATH=$2; shift 2;;
     --swap-size-mib) [ "$#" -ge 2 ] || fail "--swap-size-mib requires a value" 2; SMIB=$2; shift 2;;
     --swap-priority) [ "$#" -ge 2 ] || fail "--swap-priority requires a value" 2; SPRIO=$2; shift 2;;
+    --persist) PERSIST=1; shift;;
     --confirm) [ "$#" -ge 2 ] || fail "--confirm requires APPLY" 2; CONFIRM=$2; shift 2;;
     *) fail "unknown argument: $1" 2;;
   esac
 done
 
 if [ "$CMD" = plan ] || [ "$CMD" = apply ]; then
-  valid_alg "$ALG" || fail "algorithm rejected; allowed algorithms: lzo, lz4, zstd, deflate, 842" 3
+  valid_alg "$ALG" || fail "algorithm rejected; allowed algorithms: lzo, lzo-rle, lz4, lz4hc, zstd, deflate, 842" 3
   valid_mib "$ZMIB" 256 8192 || fail "zram size must be 256..8192 MiB" 3
   { [ "$SMIB" = 0 ] || valid_mib "$SMIB" 128 8192; } || fail "swap size must be 0 (no disk swap) or 128..8192 MiB" 3
   valid_swap_path "$SWAPPATH" || fail "swap path rejected; only /data/adb/zram-swap-manager/swap or /data/local/tmp/zram-swap-manager is allowed" 3
@@ -330,7 +345,7 @@ sstr "$SELINUX"; P1=$R; sstr "$SELINUX_SOURCE"; P2=$R; sstr "$ZDEV"; P3=$R; bool
 PREFLIGHT="\"selinux\":{\"enforcing\":$SEBOOL,\"state\":\"$P1\",\"source\":\"$P2\"},\"tools\":{$TOOL_JSON},\"filesystems\":{$FS_JSON},\"mountinfoReadable\":$P4,\"mounts\":[$MOUNT_JSON],\"zramNodes\":[{\"path\":\"$P3\",\"present\":$ZPRESENT,\"fields\":{$ZFIELDS}}],\"safeForApply\":$ROOT_OK,\"notes\":[\"apply never enables writeback automatically\"]"
 bool /proc/config.gz; C1=$R; bool /proc/meminfo; C2=$R; bool /proc/swaps; C3=$R
 CAPABILITIES="\"root\":$ROOT_OK,\"procConfig\":$C1,\"meminfo\":$C2,\"swapinfo\":$C3,\"zramNode\":$ZPRESENT,\"engine\":true,\"preflight\":true,\"selinuxEnforcing\":$SEBOOL"
-SW1=""; SW2=""; SW3=""; KWB=false; KZSTD=false; SHN=sh; STOCK_JSON=null
+SW1=""; SW2=""; SW3=""; KWB=false; KZSTD=false; SHN=sh; STOCK_JSON=null; BOOT_JSON=null
 case "$CMD" in status|snapshot|apply)
   # sysctl files must be read with cat: a shell `read` fetches them byte by byte and truncates the value
   sstr "$(cat /proc/sys/vm/swappiness 2>/dev/null)"; SW1=$R
@@ -345,13 +360,15 @@ case "$CMD" in status|snapshot|apply)
     sstr "$SA"; SA=$R; nnum "$SB" 0; SB=$R; nint "$SP" 0; SP=$R; nnum "$SC" 0; SC=$R; sstr "$SS"; SS=$R
     STOCK_JSON="{\"algorithm\":\"$SA\",\"zramBytes\":$SB,\"zramSwapPriority\":$SP,\"capturedAt\":$SC,\"source\":\"$SS\"}"
   fi
+  boot_json
 ;; esac
-status_json() { printf '{"schema":%s,"engine":{"name":"zswapmgr","version":"%s","readOnly":false},"ts":%s,"uptimeS":%s,' "$SCHEMA" "$VERSION" "$TS" "$UP"; printf '"device":{"model":"%s","board":"%s","androidSdk":%s,"kernel":"%s","magisk":"%s"},' "$MODEL" "$BOARD" "$SDK" "$KERNEL" "$MG"; printf '"ram":{"totalKb":%s,"freeKb":%s,"availableKb":%s,"buffersKb":%s,"cachedKb":%s,"dirtyKb":%s},' "$MT" "$MF" "$MA" "$MB" "$MC" "$MD"; printf '"zram":{"present":%s,"diskSizeBytes":%s,"backingDev":"%s","priority":%s,"ioActive":%s,"compression":{"current":"%s","supported":[%s]},"mmStat":{"origData":%s,"compData":%s,"memUsedTotal":%s,"memLimit":%s,"memUsedMax":%s,"samePages":%s,"pagesCompacted":%s,"hugePages":%s,"hugePagesSince":%s}},' "$ZPRESENT" "$ZDISK" "$ZBACK" "$ZPRIO" "$ZIOA" "$ZALGO" "$ZALGS" "$ZORIG" "$ZCOMP" "$ZUSEDTOTAL" "$ZLIM" "$ZUSEDMAX" "$ZSAME" "$ZPC" "$ZHP" "$ZHPS"; printf '"swaps":[%s],"sysctls":{"vm.swappiness":"%s","vm.vfs_cache_pressure":"%s","vm.watermark_scale_factor":"%s"},' "$SWAPS" "$SW1" "$SW2" "$SW3"; printf '"kernelFeatures":{"zram":%s,"zramWriteback":%s,"zstd":%s},"capabilities":{%s},"preflight":{%s},"stock":%s,"warnings":[%s],"raw":{"scriptVersion":"%s","shell":"%s"}}\n' "$ZPRESENT" "$KWB" "$KZSTD" "$CAPABILITIES" "${PREFLIGHT:-}" "$STOCK_JSON" "$WARN" "$VERSION" "$SHN"; }
+status_json() { printf '{"schema":%s,"engine":{"name":"zswapmgr","version":"%s","readOnly":false},"ts":%s,"uptimeS":%s,' "$SCHEMA" "$VERSION" "$TS" "$UP"; printf '"device":{"model":"%s","board":"%s","androidSdk":%s,"kernel":"%s","magisk":"%s"},' "$MODEL" "$BOARD" "$SDK" "$KERNEL" "$MG"; printf '"ram":{"totalKb":%s,"freeKb":%s,"availableKb":%s,"buffersKb":%s,"cachedKb":%s,"dirtyKb":%s},' "$MT" "$MF" "$MA" "$MB" "$MC" "$MD"; printf '"zram":{"present":%s,"diskSizeBytes":%s,"backingDev":"%s","priority":%s,"ioActive":%s,"compression":{"current":"%s","supported":[%s]},"mmStat":{"origData":%s,"compData":%s,"memUsedTotal":%s,"memLimit":%s,"memUsedMax":%s,"samePages":%s,"pagesCompacted":%s,"hugePages":%s,"hugePagesSince":%s}},' "$ZPRESENT" "$ZDISK" "$ZBACK" "$ZPRIO" "$ZIOA" "$ZALGO" "$ZALGS" "$ZORIG" "$ZCOMP" "$ZUSEDTOTAL" "$ZLIM" "$ZUSEDMAX" "$ZSAME" "$ZPC" "$ZHP" "$ZHPS"; printf '"swaps":[%s],"sysctls":{"vm.swappiness":"%s","vm.vfs_cache_pressure":"%s","vm.watermark_scale_factor":"%s"},' "$SWAPS" "$SW1" "$SW2" "$SW3"; printf '"kernelFeatures":{"zram":%s,"zramWriteback":%s,"zstd":%s},"capabilities":{%s},"preflight":{%s},"stock":%s,"bootApply":%s,"warnings":[%s],"raw":{"scriptVersion":"%s","shell":"%s"}}\n' "$ZPRESENT" "$KWB" "$KZSTD" "$CAPABILITIES" "${PREFLIGHT:-}" "$STOCK_JSON" "$BOOT_JSON" "$WARN" "$VERSION" "$SHN"; }
 
 plan_json() { active=false;
       if [ "$SMIB" -gt 0 ]; then PMODE=zram+disk; PACT='"verify root, memory headroom and allowed filesystem","create/recreate the swap file (fallocate first; direct swapon, then a loop device, then dd if the filesystem refuses it) and enable it as the temporary receiver","swapoff active zram only after disk swap is active","reset zram, set algorithm/disksize and swapon zram","keep writeback disabled automatically"'; else PMODE=zram-only; PACT='"verify root and memory headroom (all used zram pages must fit back into free RAM)","swapoff active zram","reset zram, set algorithm/disksize and swapon zram with an explicit priority","remove an unused leftover swap file of this module, if any","keep writeback disabled automatically"'; fi; echo "$SWAPS" | grep -q '"name":"/dev/zram' && active=true; printf '{"schema":%s,"engine":"%s","command":"%s","valid":true,"applySupported":true,"requiresConfirmation":"APPLY","plan":{"algorithm":"%s","zramSizeMiB":%s,"swapPath":"%s","swapSizeMiB":%s,"swapPriority":%s,"actions":[%s],"activeZram":%s,"writeback":"not enabled automatically","mode":"%s","priorityNote":"0..32767 is an explicit priority (larger is used first); a negative value means automatic lowest priority because the kernel cannot set negative priorities explicitly; zram is re-enabled with an explicit priority above the disk swap"}}\n' "$SCHEMA" "$VERSION" "$CMD" "$(str "$ALG")" "$ZMIB" "$(str "$SWAPPATH")" "$SMIB" "$SPRIO" "$PACT" "$active" "$PMODE"; }
 
 case "$CMD" in
+  persist) if [ "$PERSIST_ACTION" = clear ]; then rm -f "$BOOT_CONF" 2>/dev/null; log_event module_update "apply at boot: cleared"; printf '{"schema":%s,"command":"persist","action":"clear","bootApply":null}\n' "$SCHEMA"; else boot_json; printf '{"schema":%s,"command":"persist","action":"get","bootApply":%s}\n' "$SCHEMA" "$BOOT_JSON"; fi;;
   stock) if stock_save "$STOCK_SRC"; then printf '{"schema":%s,"command":"stock","action":"save","algorithm":"%s","zramBytes":%s,"zramSwapPriority":%s}\n' "$SCHEMA" "$ZALGO" "$ZDISK" "$ZSWAP_PRIO"; else fail "cannot record stock zram settings (zram missing or storage unwritable)" 3; fi;;
   version) printf '{"schema":%s,"name":"zswapmgr","version":"%s","readOnly":false,"protocol":"status|preflight|plan|benchmark|snapshot|apply"}\n' "$SCHEMA" "$VERSION";;
   status) status_json;;
@@ -436,6 +453,14 @@ case "$CMD" in
       fi
       [ "$DISKSWAP" = true ] && ROLL="$ROLL; the new disk swap stays active"
       fail "zram setup failed: $ZFAIL; $ROLL"
+    fi
+    if [ "$PERSIST" = 1 ]; then
+      mkdir -p "$ENGINE_DIR" 2>/dev/null
+      if printf 'enabled=1\nalgorithm=%s\nzramSizeMiB=%s\nswapPath=%s\nswapSizeMiB=%s\nswapPriority=%s\n' "$ALG" "$ZMIB" "$SWAPPATH" "$SMIB" "$SPRIO" > "$BOOT_CONF.tmp" 2>/dev/null && mv -f "$BOOT_CONF.tmp" "$BOOT_CONF" 2>/dev/null; then
+        APPLY_MSG="$APPLY_MSG; will be applied again at every boot"
+      else
+        APPLY_MSG="$APPLY_MSG; WARNING: could not save the apply-at-boot setting"
+      fi
     fi
     printf '{"schema":%s,"engine":"%s","command":"apply","applied":true,"backup":"%s","writebackEnabled":false,"message":"%s"}\n' "$SCHEMA" "$VERSION" "$(str "$BACKUP")" "$APPLY_MSG"; log_event apply "result=ok";;
 esac

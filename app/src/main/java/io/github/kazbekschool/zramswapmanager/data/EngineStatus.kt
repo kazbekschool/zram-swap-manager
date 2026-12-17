@@ -77,6 +77,16 @@ data class StockInfo(
 )
 
 @Serializable
+data class BootApplyInfo(
+    val enabled: Boolean = false,
+    val algorithm: String = "",
+    val zramSizeMiB: Long = 0,
+    val swapPath: String = "",
+    val swapSizeMiB: Long = 0,
+    val swapPriority: Long = 0,
+)
+
+@Serializable
 data class ToolCapability(val present: Boolean? = null, val path: String? = null, val executable: Boolean? = null)
 
 @Serializable
@@ -123,6 +133,7 @@ data class EngineStatus(
     val zram: ZramInfo? = null,
     val swaps: List<SwapEntry> = emptyList(),
     val stock: StockInfo? = null,
+    val bootApply: BootApplyInfo? = null,
     val sysctls: Map<String, String> = emptyMap(),
     val kernelFeatures: Map<String, Boolean> = emptyMap(),
     val capabilities: Map<String, Boolean> = emptyMap(),
@@ -138,6 +149,7 @@ data class SwapControlRequest(
     val swapPath: String,
     val swapSizeMiB: Int,
     val swapPriority: Int,
+    val persist: Boolean = false,
 )
 
 data class EnginePlan(

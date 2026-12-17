@@ -23,6 +23,8 @@ sh "$MODDIR/zswapmgr" log module_startup "service ready" >/dev/null 2>&1 || true
   # Remember the ROM's own zram setup once boot has settled (nothing has been applied yet this boot).
   sleep 20
   sh "$MODDIR/zswapmgr" stock save boot >/dev/null 2>&1 || true
+  # Replay the settings the user chose to keep ("apply at every boot"), if any.
+  sh "$MODDIR/bootapply.sh" >/dev/null 2>&1 || true
   case "$(pm path "$PACKAGE" 2>/dev/null | head -n 1)" in
     package:/data/app/*)
       {

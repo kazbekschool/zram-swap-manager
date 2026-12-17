@@ -8,14 +8,14 @@ if [ "$ARCH" = "x86" ] || [ "$ARCH" = "x86_64" ]; then
   abort "ZRAM Swap Manager supports ARM devices only."
 fi
 
-ui_print "- ZRAM Swap Manager v0.1.0-M5.14 (control app as system priv-app)"
+ui_print "- ZRAM Swap Manager v0.1.0-M5.15 (control app as system priv-app)"
 
 PKG=io.github.kazbekschool.zramswapmanager
 APK_DIR="$MODPATH/system/priv-app/ZramSwapManager"
 [ -f "$APK_DIR/ZramSwapManager.apk" ] || abort "Bundled APK is missing: system/priv-app/ZramSwapManager/ZramSwapManager.apk"
 
 set_perm_recursive "$MODPATH/system" 0 0 0755 0644
-chmod 0750 "$MODPATH/zswapmgr" "$MODPATH/service.sh" "$MODPATH/uninstall.sh" 2>/dev/null
+chmod 0750 "$MODPATH/zswapmgr" "$MODPATH/service.sh" "$MODPATH/uninstall.sh" "$MODPATH/bootapply.sh" 2>/dev/null
 chown -R root:root "$MODPATH" 2>/dev/null
 
 # A copy installed earlier with `pm install` (/data/app) would shadow or clash
