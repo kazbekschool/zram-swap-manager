@@ -1,7 +1,7 @@
 #!/system/bin/sh
-# zswapmgr v0.1.0-M5.15 — fast status plus explicit, validated ZRAM/disk-swap control.
+# zswapmgr v0.1.0-M5.16 — fast status plus explicit, validated ZRAM/disk-swap control.
 SCHEMA=2
-VERSION="0.1.0-M5.15"
+VERSION="0.1.0-M5.16"
 ENGINE_DIR=/data/adb/zram-swap-manager
 BACKUP_DIR=$ENGINE_DIR/backups
 WARN=""
@@ -389,7 +389,7 @@ case "$CMD" in
     { printf '%s\n' "$BJSON" > "$BACKUP"; } 2> "$BACKUP.err"; BRC=$?
     if [ "$BRC" -ne 0 ] || [ ! -s "$BACKUP" ]; then
       EMSG=$(head -c 160 "$BACKUP.err" 2>/dev/null | tr '\n' ' ')
-      BSZ=$(wc -c < "$BACKUP" 2>/dev/null)
+      BSZ=$(wc -c 2>/dev/null < "$BACKUP")
       fail "cannot write status backup: $BACKUP (rc=$BRC size=${BSZ:-none} json=${#BJSON}B err=${EMSG:-none} who=$(id 2>/dev/null | cut -c1-70))"
     fi
     rm -f "$BACKUP.err" 2>/dev/null
@@ -407,23 +407,34 @@ case "$CMD" in
       mkdir -p "$(dirname "$SWAPPATH")" 2>/dev/null || fail "cannot create swap directory"
       fs_of "$SWAPPATH"; FS=$FSTYPE; case "$FS" in vfat|exfat|fuse|fuseblk) fail "swap path is on unsupported filesystem $FS";; esac
       swap_release "$SWAPPATH" || fail "swapoff $SWAPPATH failed"
-      rm -f "$SWAPPATH" 2>/dev/null || fail "cannot remove old swapfile"
       # Cheapest first: fallocate (no data written, no flash wear). f2fs on 4.14 refuses such a file as a direct swap
       # file ("swapfile has holes") but a loop device accepts it. Only if both refuse it, the file is rewritten with
       # real blocks via dd.
       command -v mkswap >/dev/null 2>&1 || fail "mkswap unavailable"
       command -v swapon >/dev/null 2>&1 || fail "swapon unavailable"
-      if make_swapfile fallocate && try_swap_file; then
-        APPLY_MSG="ZRAM and disk swap applied (swap file: fallocate, $SWAP_HOW); swap was temporarily disabled during resize"
-      else
-        FIRST="fallocate file: direct: ${DIRECT_ERR:-n/a} | loop: ${LERR:-n/a}"
-        swap_release "$SWAPPATH" >/dev/null 2>&1
-        make_swapfile dd || fail "cannot create swap file (not enough free space?); nothing was changed"
-        if try_swap_file; then
-          APPLY_MSG="ZRAM and disk swap applied (swap file: dd, $SWAP_HOW); swap was temporarily disabled during resize"
+      # Reuse the existing swap file when it already has the requested size: nothing is rewritten (no flash wear,
+      # no delay at boot). A file of another size, or one that cannot be enabled, is rebuilt below.
+      # Sizes are compared as strings: shell arithmetic is 32-bit here and the file is several GiB.
+      REUSED=false
+      WANT=$(awk -v m="$SMIB" 'BEGIN { printf "%d", m * 1048576 }' 2>/dev/null)
+      HAVE=$(wc -c 2>/dev/null < "$SWAPPATH" | tr -d ' ')
+      if [ -n "$WANT" ] && [ -n "$HAVE" ] && [ "$HAVE" = "$WANT" ] && try_swap_file; then
+        REUSED=true
+        APPLY_MSG="ZRAM and disk swap applied (existing swap file reused, nothing written; $SWAP_HOW); swap was temporarily disabled during resize"
+      fi
+      if [ "$REUSED" != true ]; then
+        if make_swapfile fallocate && try_swap_file; then
+          APPLY_MSG="ZRAM and disk swap applied (swap file: fallocate, $SWAP_HOW); swap was temporarily disabled during resize"
         else
-          rm -f "$SWAPPATH" 2>/dev/null
-          fail "swapon failed for $SWAPPATH; $FIRST; dd file: direct: ${DIRECT_ERR:-n/a} | loop: ${LERR:-n/a} [fs=${FS:-?} kernel=$KERNEL dmesg=$(dmesg 2>/dev/null | grep -i -E 'swap|f2fs|loop' | tail -n 2 | tr '\n' ' ')]; nothing was changed, use disk swap size 0 for zram only"
+          FIRST="fallocate file: direct: ${DIRECT_ERR:-n/a} | loop: ${LERR:-n/a}"
+          swap_release "$SWAPPATH" >/dev/null 2>&1
+          make_swapfile dd || fail "cannot create swap file (not enough free space?); nothing was changed"
+          if try_swap_file; then
+            APPLY_MSG="ZRAM and disk swap applied (swap file: dd, $SWAP_HOW); swap was temporarily disabled during resize"
+          else
+            rm -f "$SWAPPATH" 2>/dev/null
+            fail "swapon failed for $SWAPPATH; $FIRST; dd file: direct: ${DIRECT_ERR:-n/a} | loop: ${LERR:-n/a} [fs=${FS:-?} kernel=$KERNEL dmesg=$(dmesg 2>/dev/null | grep -i -E 'swap|f2fs|loop' | tail -n 2 | tr '\n' ' ')]; nothing was changed, use disk swap size 0 for zram only"
+          fi
         fi
       fi
       DISKSWAP=true
