@@ -186,8 +186,20 @@ Android держит в памяти ограниченное число фон�
 Если на устройстве **работает** заморозка кэша (`Apps frozen` больше нуля), значения можно брать ближе к верхней
 границе. Значения выше 96 почти не дают пользы: реальный предел задаёт память, а не лимит.
 
-Статус: **механизм ещё проверяется.** На проверенном устройстве флаг
-`device_config put activity_manager max_cached_processes N` сохраняется, но `CUR_MAX_CACHED_PROCESSES`
-остаётся 32 (при `mCustomizedMaxCachedProcesses=1024`), то есть одним этим флагом лимит не меняется.
-Рабочий способ и настройка в приложении (автоприменение при загрузке вместе с zram и откат) будут
-добавлены после проверки. До тех пор не полагайтесь на ручные команды из этого раздела.
+Статус: **рабочий способ пока не найден.** На проверенном устройстве (crDroid 10, Android 14, ядро 4.14)
+ни флаг `device_config put activity_manager max_cached_processes N`, ни
+`settings put global activity_manager_constants max_cached_processes=N` не меняют лимит, даже после
+перезагрузки: `CUR_MAX_CACHED_PROCESSES` остаётся 32 (при `mCustomizedMaxCachedProcesses=1024`), а свойств
+`ro.sys.fw.bg_apps_limit` и подобных в системе нет. Принудительный лимит, который главнее флагов,
+выставляется вызовом `IActivityManager.setProcessLimit(N)` (в «Для разработчиков» это пункт «Ограничить
+фоновые процессы», но в нём нет значений выше 4); из оболочки он требует номера транзакции именно этой
+прошивки, а из приложения, лежащего в priv-app, разрешения `SET_PROCESS_LIMIT` с записью в
+privapp-permissions (ошибка в ней при загрузке опасна), и значение действует только до перезагрузки.
+Поэтому настройка в приложении пока **не добавлена**, не полагайтесь на ручные команды из этого раздела.
+Если вы их пробовали, верните всё как было:
+
+```sh
+device_config delete activity_manager max_cached_processes
+device_config set_sync_disabled_for_tests none
+settings delete global activity_manager_constants
+```
