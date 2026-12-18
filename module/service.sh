@@ -25,6 +25,8 @@ sh "$MODDIR/zswapmgr" log module_startup "service ready" >/dev/null 2>&1 || true
   sh "$MODDIR/zswapmgr" stock save boot >/dev/null 2>&1 || true
   # Replay the settings the user chose to keep ("apply at every boot"), if any.
   sh "$MODDIR/bootapply.sh" >/dev/null 2>&1 || true
+  # Re-apply the saved cached-process limit (it lives only in system_server memory).
+  sh "$MODDIR/zswapmgr" proclimit boot >/dev/null 2>&1 || true
   case "$(pm path "$PACKAGE" 2>/dev/null | head -n 1)" in
     package:/data/app/*)
       {

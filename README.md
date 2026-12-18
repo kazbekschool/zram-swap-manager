@@ -4,7 +4,7 @@ Magisk-модуль + Android-приложение для управления z
 Xiaomi Redmi Note 8 Pro (begonia, Android 14, ядро 4.14).
 Связанный проект: [miui-recents-magisk](https://github.com/kazbekschool/miui-recents-magisk).
 
-**Текущий милестоун — M5.16** (M5.4 + готовый swap-файл нужного размера переиспользуется (без перезаписи на загрузке), «применять при каждой загрузке» (boot.conf + bootapply.sh), lzo-rle и lz4hc, исправлено переполнение 32-битной арифметики mksh (размер zram > 2 ГиБ), откат zram при ошибке, исправлено определение активного swap (swapoff пропускался), swap-файл: fallocate → прямой swapon → loop-устройство → dd, режим «только zram» (disk swap = 0), mkswap перед swapon zram, swap-файл через dd и loop-fallback, приоритеты swap по правилам ядра, приоритет zram на экране, подробные ошибки swapon, надёжный «сток», выбор алгоритма из списка ядра со справкой, подробная причина ошибки записи бэкапа, текущие значения и «сток» под полями настроек, папка логов на карте памяти, новая иконка, Apply неактивен без изменений, реальный SELinux в status, приложение как priv-app, быстрый движок, честные сообщения об ошибках, автопоиск `su` для Magisk/KernelSU/APatch, настраиваемая папка логов с копированием). Помимо status/preflight, снимков и bounded benchmark, движок и APK реально управляют размером/алгоритмом ZRAM и дисковым swap-файлом. Каждый plan/apply проходит whitelist алгоритма, числовые лимиты и проверку module-owned пути; `apply` требует точное `--confirm APPLY`, делает JSON backup status и возвращает ненулевой код с понятной ошибкой при отказе kernel/SELinux. Перед изменением ZRAM проверяется запас `MemAvailable`, а дисковый swap сначала включается как временный приёмник страниц, затем ZRAM восстанавливается и включается снова. Сервис Magisk проверяет наличие, `versionName` и SHA-256 установленного APK, чтобы engine и приложение не рассинхронизировались. У APK **нет разрешения INTERNET** — данные не отправляются из устройства.
+**Текущий милестоун — M5.17** (M5.4 + команда `proclimit` (лимит кэшированных процессов через setProcessLimit от root), готовый swap-файл нужного размера переиспользуется (без перезаписи на загрузке), «применять при каждой загрузке» (boot.conf + bootapply.sh), lzo-rle и lz4hc, исправлено переполнение 32-битной арифметики mksh (размер zram > 2 ГиБ), откат zram при ошибке, исправлено определение активного swap (swapoff пропускался), swap-файл: fallocate → прямой swapon → loop-устройство → dd, режим «только zram» (disk swap = 0), mkswap перед swapon zram, swap-файл через dd и loop-fallback, приоритеты swap по правилам ядра, приоритет zram на экране, подробные ошибки swapon, надёжный «сток», выбор алгоритма из списка ядра со справкой, подробная причина ошибки записи бэкапа, текущие значения и «сток» под полями настроек, папка логов на карте памяти, новая иконка, Apply неактивен без изменений, реальный SELinux в status, приложение как priv-app, быстрый движок, честные сообщения об ошибках, автопоиск `su` для Magisk/KernelSU/APatch, настраиваемая папка логов с копированием). Помимо status/preflight, снимков и bounded benchmark, движок и APK реально управляют размером/алгоритмом ZRAM и дисковым swap-файлом. Каждый plan/apply проходит whitelist алгоритма, числовые лимиты и проверку module-owned пути; `apply` требует точное `--confirm APPLY`, делает JSON backup status и возвращает ненулевой код с понятной ошибкой при отказе kernel/SELinux. Перед изменением ZRAM проверяется запас `MemAvailable`, а дисковый swap сначала включается как временный приёмник страниц, затем ZRAM восстанавливается и включается снова. Сервис Magisk проверяет наличие, `versionName` и SHA-256 установленного APK, чтобы engine и приложение не рассинхронизировались. У APK **нет разрешения INTERNET** — данные не отправляются из устройства.
 
 ## Где взять
 
@@ -186,20 +186,23 @@ Android держит в памяти ограниченное число фон�
 Если на устройстве **работает** заморозка кэша (`Apps frozen` больше нуля), значения можно брать ближе к верхней
 границе. Значения выше 96 почти не дают пользы: реальный предел задаёт память, а не лимит.
 
-Статус: **рабочий способ пока не найден.** На проверенном устройстве (crDroid 10, Android 14, ядро 4.14)
-ни флаг `device_config put activity_manager max_cached_processes N`, ни
-`settings put global activity_manager_constants max_cached_processes=N` не меняют лимит, даже после
-перезагрузки: `CUR_MAX_CACHED_PROCESSES` остаётся 32 (при `mCustomizedMaxCachedProcesses=1024`), а свойств
-`ro.sys.fw.bg_apps_limit` и подобных в системе нет. Принудительный лимит, который главнее флагов,
-выставляется вызовом `IActivityManager.setProcessLimit(N)` (в «Для разработчиков» это пункт «Ограничить
-фоновые процессы», но в нём нет значений выше 4); из оболочки он требует номера транзакции именно этой
-прошивки, а из приложения, лежащего в priv-app, разрешения `SET_PROCESS_LIMIT` с записью в
-privapp-permissions (ошибка в ней при загрузке опасна), и значение действует только до перезагрузки.
-Поэтому настройка в приложении пока **не добавлена**, не полагайтесь на ручные команды из этого раздела.
-Если вы их пробовали, верните всё как было:
+Статус: **реализовано командой, ждёт проверки на устройстве (M5.17); настройки в приложении пока нет.**
+На проверенном устройстве (crDroid 10, Android 14, ядро 4.14) ни флаг
+`device_config put activity_manager max_cached_processes N`, ни
+`settings put global activity_manager_constants max_cached_processes=N` лимит не меняют, даже после
+перезагрузки: `CUR_MAX_CACHED_PROCESSES` остаётся 32 (при `mCustomizedMaxCachedProcesses=1024`).
+Принудительный лимит главнее флагов и выставляется вызовом `IActivityManager.setProcessLimit(N)` (в
+«Для разработчиков» это «Ограничить фоновые процессы», но там нет значений выше 4). Модуль вызывает его
+**от root через `app_process`** из собственного APK (`ProcLimitCli`): root проходит проверку разрешений
+сам, правки `privapp-permissions` не нужны. Значение живёт только в памяти system_server, поэтому
+`service.sh` применяет сохранённый лимит заново после каждой загрузки.
 
 ```sh
-device_config delete activity_manager max_cached_processes
-device_config set_sync_disabled_for_tests none
-settings delete global activity_manager_constants
+sh /data/adb/modules/ZramSwapManager/zswapmgr proclimit set 48   # 16..256; сохраняется и применяется при загрузке
+sh /data/adb/modules/ZramSwapManager/zswapmgr proclimit get      # configured и current (из dumpsys)
+sh /data/adb/modules/ZramSwapManager/zswapmgr proclimit clear    # вернуть значение ROM
+dumpsys activity settings | grep -E 'CUR_MAX|CUR_TRIM'           # проверка: CUR_MAX_CACHED_PROCESSES = N
 ```
+
+Аварийно отключить автоприменение при загрузке: создать файл `/data/adb/zram-swap-manager/disable-boot-apply`.
+Предупреждение о расходе ресурсов (выше) относится и к этой команде: начинайте с 40-48 и следите за батареей.

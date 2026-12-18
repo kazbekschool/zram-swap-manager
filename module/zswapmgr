@@ -1,7 +1,7 @@
 #!/system/bin/sh
-# zswapmgr v0.1.0-M5.16 — fast status plus explicit, validated ZRAM/disk-swap control.
+# zswapmgr v0.1.0-M5.17 — fast status plus explicit, validated ZRAM/disk-swap control.
 SCHEMA=2
-VERSION="0.1.0-M5.16"
+VERSION="0.1.0-M5.17"
 ENGINE_DIR=/data/adb/zram-swap-manager
 BACKUP_DIR=$ENGINE_DIR/backups
 WARN=""
@@ -29,6 +29,7 @@ LOG_FALLBACK=$ENGINE_DIR/$LOG_NAME
 LOGDIR_CONF=$ENGINE_DIR/logdir.conf
 STOCK_CONF=$ENGINE_DIR/stock.conf
 BOOT_CONF=$ENGINE_DIR/boot.conf
+PROCLIMIT_CONF=$ENGINE_DIR/proclimit.conf
 # "Apply at every boot": the settings saved by `apply --persist`, replayed by bootapply.sh after each boot.
 boot_json() {
   BOOT_JSON=null
@@ -182,7 +183,7 @@ log_event() {
 [ "$1" = log ] && { shift; [ "$#" -ge 1 ] || fail "log requires event" 2; log_event "$@"; exit 0; }
 
 CMD=${1:-status}; shift 2>/dev/null || true
-case "$CMD" in version|status|json|preflight|plan|benchmark|snapshot|apply|logdir|stock|persist) ;; *) fail "usage: zswapmgr status|preflight|plan|benchmark [seconds]|snapshot <path>|plan --algorithm <alg> --zram-size-mib <n> --swap-path <path> --swap-size-mib <n> --swap-priority <n>|apply ... --confirm APPLY" 2;; esac
+case "$CMD" in version|status|json|preflight|plan|benchmark|snapshot|apply|logdir|stock|persist|proclimit) ;; *) fail "usage: zswapmgr status|preflight|plan|benchmark [seconds]|snapshot <path>|plan --algorithm <alg> --zram-size-mib <n> --swap-path <path> --swap-size-mib <n> --swap-priority <n>|apply ... --confirm APPLY" 2;; esac
 [ "$CMD" = json ] && CMD=status
 
 BENCH_ARG="3"
@@ -195,6 +196,17 @@ elif [ "$CMD" = stock ]; then
   STOCK_ACTION=${1:-save}; [ "$#" -ge 1 ] && shift
   STOCK_SRC=${1:-manual}; [ "$#" -ge 1 ] && shift
   [ "$STOCK_ACTION" = save ] || fail "usage: zswapmgr stock save" 2
+elif [ "$CMD" = proclimit ]; then
+  PL_ACTION=${1:-get}; PL_ARG=""; [ "$#" -ge 1 ] && shift
+  case "$PL_ACTION" in
+    get|clear|boot) [ "$#" -eq 0 ] || fail "proclimit $PL_ACTION takes no arguments" 2;;
+    set)
+      [ "$#" -eq 1 ] || fail "usage: zswapmgr proclimit set <16..256>" 2
+      PL_ARG=$1; shift
+      case "$PL_ARG" in ''|*[!0-9]*) fail "process limit must be a number 16..256" 3;; esac
+      { [ "$PL_ARG" -ge 16 ] && [ "$PL_ARG" -le 256 ]; } || fail "process limit must be 16..256" 3;;
+    *) fail "usage: zswapmgr proclimit get|set <16..256>|clear|boot" 2;;
+  esac
 elif [ "$CMD" = persist ]; then
   PERSIST_ACTION=${1:-get}; [ "$#" -ge 1 ] && shift
   case "$PERSIST_ACTION" in get|clear) ;; *) fail "usage: zswapmgr persist get|clear" 2;; esac
@@ -266,6 +278,44 @@ if [ "$CMD" = logdir ]; then
   if [ "$LD_ARG" = default ]; then rm -f "$LOGDIR_CONF"; else printf '%s\n' "$NEWDIR" > "$LOGDIR_CONF" 2>/dev/null || fail "cannot save log directory setting" 3; fi
   log_event module_update "log directory set to $NEWDIR (copied=$COPIED)"
   printf '{"schema":%s,"command":"logdir","action":"set","logDir":"%s","logFile":"%s","isDefault":%s,"copied":%s,"copiedFrom":"%s","note":"%s"}\n' "$SCHEMA" "$NEWDIR" "$NEWF" "$([ "$LD_ARG" = default ] && echo true || echo false)" "$COPIED" "$OLDF" "$NOTE"
+  exit 0
+fi
+
+if [ "$CMD" = proclimit ]; then
+  # Maximum number of cached processes (multitasking). setProcessLimit is called as root through app_process
+  # from the module's own APK; flags in device_config/settings do not change the limit on some ROMs.
+  PL_APK=${0%/*}/system/priv-app/ZramSwapManager/ZramSwapManager.apk
+  pl_run() {
+    [ -r "$PL_APK" ] || fail "helper APK not found: $PL_APK" 3
+    [ -x /system/bin/app_process ] || fail "app_process is unavailable" 3
+    if command -v timeout >/dev/null 2>&1; then PL_OUT=$(CLASSPATH="$PL_APK" timeout 20 /system/bin/app_process /system/bin io.github.kazbekschool.zramswapmanager.ProcLimitCli "$1" 2>&1)
+    else PL_OUT=$(CLASSPATH="$PL_APK" /system/bin/app_process /system/bin io.github.kazbekschool.zramswapmanager.ProcLimitCli "$1" 2>&1); fi || fail "${PL_OUT:-setProcessLimit failed (no output)}" 3
+  }
+  pl_current() {
+    PL_CUR=$(dumpsys activity settings 2>/dev/null | grep CUR_MAX_CACHED_PROCESSES | head -n 1 | cut -d= -f2 | tr -d ' ')
+    case "$PL_CUR" in ''|*[!0-9]*) PL_CUR=null;; esac
+  }
+  pl_conf() {
+    PL_CONF=null
+    if [ -r "$PROCLIMIT_CONF" ]; then read -r PL_LINE < "$PROCLIMIT_CONF"; PL_CONF=${PL_LINE#limit=}; fi
+    case "$PL_CONF" in ''|*[!0-9]*) PL_CONF=null;; esac
+  }
+  case "$PL_ACTION" in
+    set)
+      pl_run "$PL_ARG"
+      mkdir -p "$ENGINE_DIR" 2>/dev/null
+      printf 'limit=%s\n' "$PL_ARG" > "$PROCLIMIT_CONF" 2>/dev/null || fail "limit applied but could not be saved for the next boot" 3
+      log_event module_update "process limit set to $PL_ARG";;
+    clear)
+      pl_run -1
+      rm -f "$PROCLIMIT_CONF" 2>/dev/null
+      log_event module_update "process limit cleared";;
+    boot)
+      pl_conf
+      if [ "$PL_CONF" != null ] && [ ! -e "$ENGINE_DIR/disable-boot-apply" ]; then pl_run "$PL_CONF"; log_event module_update "process limit $PL_CONF applied at boot"; fi;;
+  esac
+  pl_conf; pl_current
+  printf '{"schema":%s,"command":"proclimit","action":"%s","configured":%s,"current":%s}\n' "$SCHEMA" "$PL_ACTION" "$PL_CONF" "$PL_CUR"
   exit 0
 fi
 
