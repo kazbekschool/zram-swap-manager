@@ -8,6 +8,15 @@ import org.junit.Test
 
 class SwapControlValidationTest {
     private val valid = SwapControlRequest("lz4", 2048, "/data/adb/zram-swap-manager/swap/swapfile", 1024, 10)
+    @Test fun diskSwapPriorityMustBeBelowZram() {
+        val base = valid.copy(swapSizeMiB = 1024, swapPriority = 10, zramPriority = 100)
+        assertNull(SwapControlValidation.validate(base))
+        assertNotNull(SwapControlValidation.validate(base.copy(swapPriority = 100)))
+        assertNotNull(SwapControlValidation.validate(base.copy(zramPriority = 5)))
+        assertNotNull(SwapControlValidation.validate(base.copy(zramPriority = 40000)))
+        // zram only: the disk priority is irrelevant
+        assertNull(SwapControlValidation.validate(base.copy(swapSizeMiB = 0, swapPriority = 500)))
+    }
     @Test fun diskSwapSizeZeroMeansZramOnly() {
         assertNull(SwapControlValidation.validate(valid.copy(swapSizeMiB = 0)))
         assertNotNull(SwapControlValidation.validate(valid.copy(swapSizeMiB = 127)))

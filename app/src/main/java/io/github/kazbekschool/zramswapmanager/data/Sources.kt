@@ -55,6 +55,9 @@ object SwapControlValidation {
         request.swapSizeMiB != 0 && request.swapSizeMiB !in 128..8192 -> "Размер disk swap: 0 (не использовать) или 128..8192 MiB"
         !path.matches(request.swapPath) || request.swapPath.contains("..") || request.swapPath.any { it == ' ' || it == ';' || it == '|' || it == '&' || it == '`' || it == '$' } -> "Путь swapfile разрешён только в module-owned каталогах"
         request.swapPriority !in -32768..32767 -> "Приоритет должен быть -32768..32767"
+        request.zramPriority !in 0..32767 -> "Приоритет zram должен быть 0..32767"
+        request.swapSizeMiB != 0 && request.swapPriority >= 0 && request.swapPriority >= request.zramPriority ->
+            "Приоритет disk swap должен быть ниже приоритета zram: swap используется от большего приоритета к меньшему"
         else -> null
     }
 }
@@ -237,7 +240,7 @@ class RootEngineSource(
         if (error != null) return EngineCommandResult(3, "", error, 0)
         val args = "--algorithm ${quote(request.algorithm)} --zram-size-mib ${request.zramSizeMiB} " +
             "--swap-path ${quote(request.swapPath)} --swap-size-mib ${request.swapSizeMiB} " +
-            "--swap-priority ${request.swapPriority}"
+            "--swap-priority ${request.swapPriority} --zram-priority ${request.zramPriority}"
         val confirmation = if (name == "apply") (if (request.persist) " --persist" else "") + " --confirm APPLY" else ""
         val timeout = if (name == "apply") 300_000L else timeoutMs
         return runBlockingCommand("sh ${quote(enginePath())} $name $args$confirmation", timeout)

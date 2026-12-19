@@ -84,6 +84,7 @@ data class BootApplyInfo(
     val swapPath: String = "",
     val swapSizeMiB: Long = 0,
     val swapPriority: Long = 0,
+    val zramPriority: Long = 100,
 )
 
 @Serializable
@@ -150,6 +151,7 @@ data class SwapControlRequest(
     val swapSizeMiB: Int,
     val swapPriority: Int,
     val persist: Boolean = false,
+    val zramPriority: Int = 100,
 )
 
 data class EnginePlan(

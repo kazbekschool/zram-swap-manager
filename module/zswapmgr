@@ -1,7 +1,7 @@
 #!/system/bin/sh
-# zswapmgr v0.1.0-M5.17 — fast status plus explicit, validated ZRAM/disk-swap control.
+# zswapmgr v0.1.0-M5.18 — fast status plus explicit, validated ZRAM/disk-swap control.
 SCHEMA=2
-VERSION="0.1.0-M5.17"
+VERSION="0.1.0-M5.18"
 ENGINE_DIR=/data/adb/zram-swap-manager
 BACKUP_DIR=$ENGINE_DIR/backups
 WARN=""
@@ -30,15 +30,22 @@ LOGDIR_CONF=$ENGINE_DIR/logdir.conf
 STOCK_CONF=$ENGINE_DIR/stock.conf
 BOOT_CONF=$ENGINE_DIR/boot.conf
 PROCLIMIT_CONF=$ENGINE_DIR/proclimit.conf
+# Swap tools are called by absolute system path. Magisk runs module scripts in BusyBox "standalone" mode, where
+# `swapon` is BusyBox's applet: it has no -p option, so explicit priorities silently fell back to automatic ones
+# and the disk swap ended up ABOVE zram. The system (toybox) tools take -p and behave the same everywhere.
+for _t in swapon swapoff mkswap losetup fallocate dd; do
+  if [ -x "/system/bin/$_t" ]; then eval "T_$_t=/system/bin/$_t"; else eval "T_$_t=$_t"; fi
+done
+PATH=/system/bin:/system/xbin:$PATH
 # "Apply at every boot": the settings saved by `apply --persist`, replayed by bootapply.sh after each boot.
 boot_json() {
   BOOT_JSON=null
   [ -r "$BOOT_CONF" ] || return 0
-  BE=""; BA=""; BZ=""; BP=""; BS=""; BR=""
-  while IFS='=' read -r k v; do case "$k" in enabled) BE=$v;; algorithm) BA=$v;; zramSizeMiB) BZ=$v;; swapPath) BP=$v;; swapSizeMiB) BS=$v;; swapPriority) BR=$v;; esac; done < "$BOOT_CONF"
-  sstr "$BA"; BA=$R; sstr "$BP"; BP=$R; nnum "$BZ" 0; BZ=$R; nnum "$BS" 0; BS=$R; nint "$BR" 0; BR=$R
+  BE=""; BA=""; BZ=""; BP=""; BS=""; BR=""; BZP=""
+  while IFS='=' read -r k v; do case "$k" in enabled) BE=$v;; algorithm) BA=$v;; zramSizeMiB) BZ=$v;; swapPath) BP=$v;; swapSizeMiB) BS=$v;; swapPriority) BR=$v;; zramPriority) BZP=$v;; esac; done < "$BOOT_CONF"
+  sstr "$BA"; BA=$R; sstr "$BP"; BP=$R; nnum "$BZ" 0; BZ=$R; nnum "$BS" 0; BS=$R; nint "$BR" 0; BR=$R; nnum "$BZP" 100; BZP=$R
   if [ "$BE" = 1 ]; then BEN=true; else BEN=false; fi
-  BOOT_JSON="{\"enabled\":$BEN,\"algorithm\":\"$BA\",\"zramSizeMiB\":$BZ,\"swapPath\":\"$BP\",\"swapSizeMiB\":$BS,\"swapPriority\":$BR}"
+  BOOT_JSON="{\"enabled\":$BEN,\"algorithm\":\"$BA\",\"zramSizeMiB\":$BZ,\"swapPath\":\"$BP\",\"swapSizeMiB\":$BS,\"swapPriority\":$BR,\"zramPriority\":$BZP}"
 }
 # Records the ROM's own zram setup (as found at boot, before any apply) so the UI can offer "back to stock".
 stock_save() {
@@ -66,15 +73,33 @@ bytes_to_kib() {
   case "$R" in ''|*[!0-9]*) R=999999999;; esac
 }
 
+# Current priority of the active swap area $1 (empty when it is not active), from /proc/swaps.
+swap_prio() {
+  R=$(awk -v p="$1" '$1==p {print $5; exit}' "${PROC_SWAPS:-/proc/swaps}" 2>/dev/null)
+  case "$R" in -[0-9]*|[0-9]*) ;; *) R="";; esac
+}
+
+# After apply the disk swap must have a LOWER priority than zram. If the tools/kernel left it the other way round,
+# re-enable zram once with its explicit priority. Sets ZP_NOW, DP_NOW and PRIO_NOTE.
+check_priorities() {
+  PRIO_NOTE=""; ZP_NOW=""; DP_NOW=""
+  swap_prio "$ZSWAPDEV"; ZP_NOW=$R
+  if [ -n "$SWAPDEV" ]; then swap_prio "$SWAPDEV"; DP_NOW=$R; fi
+  if [ -n "$ZP_NOW" ] && [ -n "$DP_NOW" ] && [ "$DP_NOW" -ge "$ZP_NOW" ] 2>/dev/null; then
+    if "$T_swapoff" "$ZSWAPDEV" >/dev/null 2>&1 && swap_enable "$ZSWAPDEV" "$ZNEW"; then swap_prio "$ZSWAPDEV"; ZP_NOW=$R; fi
+    if [ -n "$ZP_NOW" ] && [ "$DP_NOW" -ge "$ZP_NOW" ] 2>/dev/null; then PRIO_NOTE="WARNING: disk swap ($DP_NOW) is used before zram ($ZP_NOW)"; fi
+  fi
+}
+
 # Is $1 an active swap area? /proc/swaps lists the name in the FIRST column (line start), so compare that column exactly.
 swap_active() { awk -v p="$1" '$1==p {f=1} END {exit(f?0:1)}' "${PROC_SWAPS:-/proc/swaps}" 2>/dev/null; }
 
 # Turn off and detach everything that uses file $1 (direct swap and loop devices).
 swap_release() {
-  if swap_active "$1"; then swapoff "$1" 2>/dev/null || return 1; fi
-  for LD in $(losetup -j "$1" 2>/dev/null | cut -d: -f1); do
-    if swap_active "$LD"; then swapoff "$LD" 2>/dev/null || return 1; fi
-    losetup -d "$LD" >/dev/null 2>&1
+  if swap_active "$1"; then "$T_swapoff" "$1" 2>/dev/null || return 1; fi
+  for LD in $("$T_losetup" -j "$1" 2>/dev/null | cut -d: -f1); do
+    if swap_active "$LD"; then "$T_swapoff" "$LD" 2>/dev/null || return 1; fi
+    "$T_losetup" -d "$LD" >/dev/null 2>&1
   done
   return 0
 }
@@ -82,12 +107,12 @@ swap_release() {
 # Attach file $1 to a free loop device and print the device. Used when the filesystem refuses direct swap files
 # (f2fs on 4.14 kernels: "swapfile has holes" / EINVAL). Only system tools (toybox losetup) are used.
 loop_attach() {
-  command -v losetup >/dev/null 2>&1 || return 1
-  LDEV=$(losetup -f -s "$1" 2>/dev/null)
+  [ -x "$T_losetup" ] || command -v "$T_losetup" >/dev/null 2>&1 || return 1
+  LDEV=$("$T_losetup" -f -s "$1" 2>/dev/null)
   if [ -n "$LDEV" ] && [ -b "$LDEV" ]; then echo "$LDEV"; return 0; fi
   for LDEV in /dev/block/loop[0-9]* /dev/loop[0-9]*; do
     [ -b "$LDEV" ] || continue
-    if losetup "$LDEV" "$1" >/dev/null 2>&1; then echo "$LDEV"; return 0; fi
+    if "$T_losetup" "$LDEV" "$1" >/dev/null 2>&1; then echo "$LDEV"; return 0; fi
   done
   return 1
 }
@@ -98,9 +123,9 @@ loop_attach() {
 swap_enable() {
   SWAP_ERR=""
   if [ "$2" -ge 0 ] 2>/dev/null && [ "$2" -le 32767 ] 2>/dev/null; then
-    SWAP_ERR=$(swapon -p "$2" "$1" 2>&1) && return 0
+    SWAP_ERR=$("$T_swapon" -p "$2" "$1" 2>&1) && return 0
   fi
-  E2=$(swapon "$1" 2>&1) && return 0
+  E2=$("$T_swapon" "$1" 2>&1) && return 0
   SWAP_ERR="${SWAP_ERR:+$SWAP_ERR | }$E2"
   return 1
 }
@@ -110,13 +135,13 @@ swap_enable() {
 make_swapfile() {
   rm -f "$SWAPPATH" 2>/dev/null
   if [ "$1" = fallocate ]; then
-    command -v fallocate >/dev/null 2>&1 && fallocate -l "${SMIB}M" "$SWAPPATH" 2>/dev/null && [ -s "$SWAPPATH" ] || { rm -f "$SWAPPATH" 2>/dev/null; return 1; }
+    { [ -x "$T_fallocate" ] || command -v "$T_fallocate" >/dev/null 2>&1; } && "$T_fallocate" -l "${SMIB}M" "$SWAPPATH" 2>/dev/null && [ -s "$SWAPPATH" ] || { rm -f "$SWAPPATH" 2>/dev/null; return 1; }
   else
-    command -v dd >/dev/null 2>&1 || return 1
-    dd if=/dev/zero of="$SWAPPATH" bs=1M count="$SMIB" 2>/dev/null || { rm -f "$SWAPPATH" 2>/dev/null; return 1; }
+    { [ -x "$T_dd" ] || command -v "$T_dd" >/dev/null 2>&1; } || return 1
+    "$T_dd" if=/dev/zero of="$SWAPPATH" bs=1M count="$SMIB" 2>/dev/null || { rm -f "$SWAPPATH" 2>/dev/null; return 1; }
     sync 2>/dev/null || true
   fi
-  chmod 600 "$SWAPPATH" 2>/dev/null && mkswap "$SWAPPATH" >/dev/null 2>&1
+  chmod 600 "$SWAPPATH" 2>/dev/null && "$T_mkswap" "$SWAPPATH" >/dev/null 2>&1
 }
 
 # Enable the formatted swap file directly; if the filesystem/kernel refuses it, through a loop device.
@@ -127,7 +152,7 @@ try_swap_file() {
   DIRECT_ERR=$SWAP_ERR; SWAP_ERR=""
   if LOOPDEV=$(loop_attach "$SWAPPATH") && swap_enable "$LOOPDEV" "$SPRIO"; then SWAPDEV=$LOOPDEV; SWAP_HOW="loop $LOOPDEV"; return 0; fi
   LERR=${SWAP_ERR:-no usable loop device}
-  [ -n "$LOOPDEV" ] && losetup -d "$LOOPDEV" >/dev/null 2>&1
+  [ -n "$LOOPDEV" ] && "$T_losetup" -d "$LOOPDEV" >/dev/null 2>&1
   return 1
 }
 
@@ -147,8 +172,8 @@ zram_setup() {
 # Format and enable the configured zram as swap (a freshly reset zram has no swap signature).
 zram_enable() {
   ZSWAPDEV=/dev/block/zram0; [ -e "$ZSWAPDEV" ] || ZSWAPDEV="$ZDEV"
-  command -v mkswap >/dev/null 2>&1 || { ZERR="mkswap unavailable"; return 1; }
-  ZE=$(mkswap "$ZSWAPDEV" 2>&1) || { ZERR="mkswap: $ZE"; return 1; }
+  { [ -x "$T_mkswap" ] || command -v "$T_mkswap" >/dev/null 2>&1; } || { ZERR="mkswap unavailable"; return 1; }
+  ZE=$("$T_mkswap" "$ZSWAPDEV" 2>&1) || { ZERR="mkswap: $ZE"; return 1; }
   swap_enable "$ZSWAPDEV" "$ZNEW" || { ZERR="swapon: ${SWAP_ERR:-no error text}"; return 1; }
   return 0
 }
@@ -225,7 +250,7 @@ elif [ "$CMD" = snapshot ]; then
 fi
 
 # Plan/apply arguments are parsed before any operation. No free-form command reaches a shell.
-ALG=""; ZMIB=""; SWAPPATH=""; SMIB=""; SPRIO=""; CONFIRM=""; PERSIST=0
+ALG=""; ZMIB=""; SWAPPATH=""; SMIB=""; SPRIO=""; ZPRI=""; CONFIRM=""; PERSIST=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --algorithm) [ "$#" -ge 2 ] || fail "--algorithm requires a value" 2; ALG=$2; shift 2;;
@@ -233,6 +258,7 @@ while [ "$#" -gt 0 ]; do
     --swap-path) [ "$#" -ge 2 ] || fail "--swap-path requires a value" 2; SWAPPATH=$2; shift 2;;
     --swap-size-mib) [ "$#" -ge 2 ] || fail "--swap-size-mib requires a value" 2; SMIB=$2; shift 2;;
     --swap-priority) [ "$#" -ge 2 ] || fail "--swap-priority requires a value" 2; SPRIO=$2; shift 2;;
+    --zram-priority) [ "$#" -ge 2 ] || fail "--zram-priority requires a value" 2; ZPRI=$2; shift 2;;
     --persist) PERSIST=1; shift;;
     --confirm) [ "$#" -ge 2 ] || fail "--confirm requires APPLY" 2; CONFIRM=$2; shift 2;;
     *) fail "unknown argument: $1" 2;;
@@ -246,6 +272,12 @@ if [ "$CMD" = plan ] || [ "$CMD" = apply ]; then
   valid_swap_path "$SWAPPATH" || fail "swap path rejected; only /data/adb/zram-swap-manager/swap or /data/local/tmp/zram-swap-manager is allowed" 3
   case "$SPRIO" in ''|*[!0-9-]*) fail "swap priority must be an integer" 3;; esac
   [ "$SPRIO" -ge -32768 ] 2>/dev/null && [ "$SPRIO" -le 32767 ] 2>/dev/null || fail "swap priority must be -32768..32767" 3
+  [ -n "$ZPRI" ] || ZPRI=100
+  case "$ZPRI" in ''|*[!0-9]*) fail "zram priority must be 0..32767" 3;; esac
+  [ "$ZPRI" -le 32767 ] 2>/dev/null || fail "zram priority must be 0..32767" 3
+  if [ "$SMIB" != 0 ] && [ "$SPRIO" -ge 0 ] 2>/dev/null && [ "$SPRIO" -ge "$ZPRI" ]; then
+    fail "disk swap priority ($SPRIO) must be lower than the zram priority ($ZPRI): swap areas are used from the highest priority down" 3
+  fi
   [ "$CMD" = plan ] || [ "$CONFIRM" = APPLY ] || fail "apply requires exact confirmation: --confirm APPLY" 3
 fi
 
@@ -460,8 +492,8 @@ case "$CMD" in
       # Cheapest first: fallocate (no data written, no flash wear). f2fs on 4.14 refuses such a file as a direct swap
       # file ("swapfile has holes") but a loop device accepts it. Only if both refuse it, the file is rewritten with
       # real blocks via dd.
-      command -v mkswap >/dev/null 2>&1 || fail "mkswap unavailable"
-      command -v swapon >/dev/null 2>&1 || fail "swapon unavailable"
+      { [ -x "$T_mkswap" ] || command -v "$T_mkswap" >/dev/null 2>&1; } || fail "mkswap unavailable"
+      { [ -x "$T_swapon" ] || command -v "$T_swapon" >/dev/null 2>&1; } || fail "swapon unavailable"
       # Reuse the existing swap file when it already has the requested size: nothing is rewritten (no flash wear,
       # no delay at boot). A file of another size, or one that cannot be enabled, is rebuilt below.
       # Sizes are compared as strings: shell arithmetic is 32-bit here and the file is several GiB.
@@ -498,9 +530,9 @@ case "$CMD" in
       esac
     fi
     if [ "$DISKSWAP" = true ]; then FAILTAIL="disk swap remains active"; else FAILTAIL="zram swap is OFF now (apply again or reboot)"; fi
-    if awk '$1 ~ /zram/ {found=1} END {exit(found ? 0 : 1)}' /proc/swaps 2>/dev/null; then swapoff /dev/block/zram0 2>/dev/null || swapoff "$ZDEV" 2>/dev/null || fail "swapoff active zram failed (not enough free memory to take its pages back?); zram was not changed"; fi
+    if awk '$1 ~ /zram/ {found=1} END {exit(found ? 0 : 1)}' /proc/swaps 2>/dev/null; then "$T_swapoff" /dev/block/zram0 2>/dev/null || "$T_swapoff" "$ZDEV" 2>/dev/null || fail "swapoff active zram failed (not enough free memory to take its pages back?); zram was not changed"; fi
     ZSIZE="${ZMIB}M"
-    ZNEW=100; [ "$SPRIO" -ge 100 ] 2>/dev/null && ZNEW=$((SPRIO + 1)); [ "$ZNEW" -le 32767 ] || ZNEW=32767
+    ZNEW=$ZPRI
     OLD_ALG=$ZALGO; OLD_BYTES=$ZDISK; ZFAIL=""
     if ! zram_setup "$ALG" "$ZSIZE"; then ZFAIL=$ZERR
     elif ! zram_enable; then ZFAIL=$ZERR; fi
@@ -515,9 +547,11 @@ case "$CMD" in
       [ "$DISKSWAP" = true ] && ROLL="$ROLL; the new disk swap stays active"
       fail "zram setup failed: $ZFAIL; $ROLL"
     fi
+    check_priorities
+    APPLY_MSG="$APPLY_MSG; priorities: zram ${ZP_NOW:-?}${DP_NOW:+, disk $DP_NOW}${PRIO_NOTE:+; $PRIO_NOTE}"
     if [ "$PERSIST" = 1 ]; then
       mkdir -p "$ENGINE_DIR" 2>/dev/null
-      if printf 'enabled=1\nalgorithm=%s\nzramSizeMiB=%s\nswapPath=%s\nswapSizeMiB=%s\nswapPriority=%s\n' "$ALG" "$ZMIB" "$SWAPPATH" "$SMIB" "$SPRIO" > "$BOOT_CONF.tmp" 2>/dev/null && mv -f "$BOOT_CONF.tmp" "$BOOT_CONF" 2>/dev/null; then
+      if printf 'enabled=1\nalgorithm=%s\nzramSizeMiB=%s\nswapPath=%s\nswapSizeMiB=%s\nswapPriority=%s\nzramPriority=%s\n' "$ALG" "$ZMIB" "$SWAPPATH" "$SMIB" "$SPRIO" "$ZPRI" > "$BOOT_CONF.tmp" 2>/dev/null && mv -f "$BOOT_CONF.tmp" "$BOOT_CONF" 2>/dev/null; then
         APPLY_MSG="$APPLY_MSG; will be applied again at every boot"
       else
         APPLY_MSG="$APPLY_MSG; WARNING: could not save the apply-at-boot setting"
